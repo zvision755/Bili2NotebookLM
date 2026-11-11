@@ -18,6 +18,7 @@ import os
 import shutil
 import subprocess
 import sys
+import time
 from collections.abc import Callable
 from pathlib import Path
 
@@ -31,6 +32,15 @@ BACKUP_SUFFIX = ".bili2nb-bak"
 # The SDK's own Tier-1 rule (notebooklm._auth.cookie_policy.MINIMUM_REQUIRED_COOKIES, 0.8.6).
 # Imported when possible so we follow the SDK; this literal is only the fallback.
 _FALLBACK_REQUIRED_COOKIES = frozenset({"SID", "__Secure-1PSIDTS"})
+
+# Completing a capture that has SID but no __Secure-1PSIDTS. The SDK's heal is ONE
+# `POST accounts.google.com/RotateCookies` made from the saved cookies; it only fires when SID and a
+# secondary binding (OSID, or APISID+SAPISID) are already saved. Bounded: few tries, short gaps.
+HEAL_ATTEMPTS = 3
+HEAL_INTERVAL_SEC = 5.0
+HEAL_BUDGET_SEC = 60.0
+HEAL_CALL_TIMEOUT_SEC = 60
+MAX_RECAPTURES = 1  # extra SDK login runs on the SAME browser profile when heal cannot apply
 
 _PROBE = (
     "import os, sys\n"
@@ -140,19 +150,38 @@ def required_cookies() -> frozenset[str]:
         return _FALLBACK_REQUIRED_COOKIES
 
 
-def missing_cookies(path: Path) -> list[str]:
-    """Names of required cookies absent (or empty) in a storage_state file. Values are never kept."""
+def cookie_names(path: Path) -> set[str]:
+    """Names of cookies with a non-empty value in a storage_state file. Values are never kept."""
     try:
         data = json.loads(Path(path).read_text(encoding="utf-8"))
         rows = data.get("cookies", []) if isinstance(data, dict) else []
     except (OSError, ValueError):
         rows = []
-    have = {
+    return {
         r["name"] for r in rows
         if isinstance(r, dict) and isinstance(r.get("name"), str)
         and isinstance(r.get("value"), str) and r["value"]
     }
-    return sorted(required_cookies() - have)
+
+
+def missing_cookies(path: Path) -> list[str]:
+    """Names of required cookies absent (or empty) in a storage_state file."""
+    return sorted(required_cookies() - cookie_names(path))
+
+
+def can_heal(names: set[str]) -> bool:
+    """Would the SDK's RotateCookies heal even fire? (SDK rule: SID + OSID, or SID + APISID + SAPISID.)
+
+    Without these it declines BEFORE any network call, so retrying it is pointless.
+    """
+    if "SID" not in names:
+        return False
+    try:
+        from notebooklm._auth.cookie_policy import _has_rotatable_secondary_binding
+
+        return bool(_has_rotatable_secondary_binding(set(names)))
+    except (ImportError, AttributeError):  # private import; same rule as SDK 0.8.6
+        return "OSID" in names or {"APISID", "SAPISID"} <= names
 
 
 def _chmod600(path: Path) -> None:
@@ -201,10 +230,36 @@ def _incomplete_error(guard: StorageGuard, detail: str) -> Bili2nbError:
     return Bili2nbError(
         "AUTH_REQUIRED",
         f"登录没有完成（{detail}），{kept}"
-        "请重新运行 `bili2nb auth login`；若浏览器窗口自己关闭了，先退出所有 Chrome / Edge 窗口，"
-        "并在登录后等页面完整显示 NotebookLM 首页再等待，不要手动关闭窗口。" + _alternatives(),
+        "请重新运行 `bili2nb auth login`：登录后请让浏览器停在 NotebookLM 页面几秒、不要手动关闭窗口；"
+        "若窗口自己关了，先退出所有 Chrome / Edge 窗口再试。" + _alternatives(),
         extra={"reason": "login_not_completed"},
     )
+
+
+_sleep = time.sleep  # seams for tests
+_monotonic = time.monotonic
+
+
+def _heal_saved_state(path: Path) -> bool:
+    """Bounded attempts to complete a saved capture via the SDK (`notebooklm auth refresh`).
+
+    This goes online (Google RotateCookies). Output is captured and discarded: only fixed messages
+    are shown, never anything the SDK printed.
+    """
+    cmd = [sys.executable, "-m", "notebooklm", "auth", "refresh", "--quiet"]
+    deadline = _monotonic() + HEAL_BUDGET_SEC
+    for i in range(1, HEAL_ATTEMPTS + 1):
+        _say(f"正在补全登录凭据…（第 {i}/{HEAL_ATTEMPTS} 次）")
+        try:
+            _run(cmd, capture_output=True, text=True, timeout=HEAL_CALL_TIMEOUT_SEC)
+        except (OSError, subprocess.TimeoutExpired):
+            pass
+        if not missing_cookies(path):
+            return True
+        if i == HEAL_ATTEMPTS or _monotonic() + HEAL_INTERVAL_SEC >= deadline:
+            break
+        _sleep(HEAL_INTERVAL_SEC)
+    return False
 
 
 def run_login(browser: str | None = None, timeout_sec: int = 300) -> None:
@@ -212,6 +267,11 @@ def run_login(browser: str | None = None, timeout_sec: int = 300) -> None:
 
     `browser=None` means "the system browser"; with none installed this raises (it never downloads
     Chromium on its own - that needs `--browser chromium` or the consent in `login_with_fallback`).
+
+    What the SDK saves is only a CANDIDATE until it has the required cookies. If __Secure-1PSIDTS is
+    missing: run the SDK heal when it can apply; otherwise re-run the SDK login once on the same
+    browser profile (it keeps the Google session). Only a still-incomplete result restores the
+    snapshot of the previous login.
     """
     if browser is None:
         browser = default_browser()
@@ -233,13 +293,20 @@ def run_login(browser: str | None = None, timeout_sec: int = 300) -> None:
     guard = StorageGuard(storage_path())
     guard.snapshot()
     try:
-        rc = _run(cmd).returncode  # inherits the terminal (interactive)
-        if rc != 0:
-            guard.restore()
-            raise _incomplete_error(
-                guard, f"exit {rc}：浏览器没能启动、被关闭，或在 {timeout_sec} 秒内没有完成 Google 登录")
-        missing = missing_cookies(guard.path)
-        if missing:
+        for attempt in range(MAX_RECAPTURES + 1):
+            rc = _run(cmd).returncode  # inherits the terminal (interactive)
+            if rc != 0:  # closed / launch failure / timeout: nothing to complete
+                guard.restore()
+                raise _incomplete_error(
+                    guard, f"exit {rc}：浏览器没能启动、被关闭，或在 {timeout_sec} 秒内没有完成 Google 登录")
+            missing = missing_cookies(guard.path)
+            if not missing:
+                break
+            if can_heal(cookie_names(guard.path)) and _heal_saved_state(guard.path):
+                break
+            if attempt < MAX_RECAPTURES:
+                _say("登录凭据还不完整；浏览器 profile 里已保留 Google 会话，正在用同一个浏览器再捕获一次…")
+                continue
             guard.restore()
             raise _incomplete_error(guard, "没有拿到完整的登录 Cookie：缺少 " + "、".join(missing))
     except BaseException:  # incl. Ctrl-C: never leave a half-written login behind

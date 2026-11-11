@@ -19,7 +19,10 @@ from bili2nb.errors import Bili2nbError
 from bili2nb.notebook import auth
 
 GOOD = {"cookies": [{"name": "SID", "value": "x"}, {"name": "__Secure-1PSIDTS", "value": "y"}]}
-NO_TS = {"cookies": [{"name": "SID", "value": "x"}]}
+NO_TS = {"cookies": [{"name": "SID", "value": "x"}]}  # SID only: no secondary binding
+# The real failure seen on a Mac: 5 cookies, no PSIDTS and no OSID/APISID/SAPISID.
+REAL_FAIL = {"cookies": [{"name": n, "value": "v"} for n in ("OTZ", "SID", "__Secure-1PSID", "__Secure-3PSID", "HSID")]}
+HEALABLE = {"cookies": [{"name": n, "value": "v"} for n in ("SID", "OSID", "__Secure-1PSID")]}  # binding, no PSIDTS
 
 
 @pytest.fixture
@@ -34,13 +37,25 @@ def _write(path, data):
     os.chmod(path, 0o600)
 
 
+@pytest.fixture(autouse=True)
+def _no_sleep(monkeypatch):
+    monkeypatch.setattr(auth, "_sleep", lambda s: None)
+
+
 @pytest.fixture
 def calls(monkeypatch, store):
-    """Record every subprocess; `effect(cmd)` may simulate what the SDK login writes."""
-    rec: dict = {"cmds": [], "rcs": [], "effect": lambda: _write(store, GOOD)}  # default: a complete login
+    """Record every subprocess. `effect()` simulates what an SDK login run writes (default: a complete
+    login); `heal_effect()` / `heal_rcs` simulate `notebooklm auth refresh` (the SDK heal)."""
+    rec: dict = {"cmds": [], "rcs": [], "effect": lambda: _write(store, GOOD),
+                 "heal_effect": None, "heal_rcs": []}
 
     def fake_run(cmd, **kw):
         rec["cmds"].append(list(cmd))
+        if "refresh" in cmd:
+            assert kw.get("capture_output") is True  # SDK output is never shown
+            if rec["heal_effect"]:
+                rec["heal_effect"]()
+            return subprocess.CompletedProcess(cmd, rec["heal_rcs"].pop(0) if rec["heal_rcs"] else 0)
         if rec["effect"] and "login" in cmd:
             rec["effect"]()
         rc = rec["rcs"].pop(0) if rec["rcs"] else 0
@@ -52,6 +67,10 @@ def calls(monkeypatch, store):
 
 def _is_install(cmd):
     return cmd[-4:] == ["-m", "playwright", "install", "chromium"]
+
+
+def _refresh_cmds(rec):
+    return [c for c in rec["cmds"] if "refresh" in c]
 
 
 def _login_cmds(rec):
@@ -298,3 +317,104 @@ def test_doctor_warns_only_when_no_system_browser(monkeypatch):
     monkeypatch.setattr(auth, "system_browsers", list)
     c = next(c for c in doctor.run_checks()["checks"] if c["name"] == "login-browser")
     assert c["status"] == "warn" and "Chrome" in c["detail"] and "170" in c["hint"]
+
+
+# ----------------------------------------------------------------- candidate -> heal / recapture
+def test_can_heal_follows_the_sdk_precondition():
+    assert auth.can_heal({"SID", "OSID"}) and auth.can_heal({"SID", "APISID", "SAPISID"})
+    assert not auth.can_heal({"SID"}) and not auth.can_heal({"OSID"})
+    assert not auth.can_heal({"OTZ", "SID", "__Secure-1PSID", "__Secure-3PSID", "HSID"})  # the real capture
+
+
+def test_heal_success_commits_the_new_state(calls, store, capsys):
+    _write(store, GOOD)
+    calls["effect"] = lambda: _write(store, HEALABLE)  # SDK saved SID + binding, no PSIDTS
+    calls["heal_effect"] = lambda: _write(store, GOOD)  # RotateCookies minted it
+    auth.run_login("chrome")
+    assert auth.missing_cookies(store) == [] and len(_login_cmds(calls)) == 1 and len(_refresh_cmds(calls)) == 1
+    assert "正在补全登录凭据" in capsys.readouterr().err
+    assert not store.with_name(store.name + auth.BACKUP_SUFFIX).exists()
+
+
+def test_heal_is_retried_a_bounded_number_of_times_then_old_state_is_restored(calls, store):
+    _write(store, GOOD)
+    before = store.read_bytes()
+    calls["effect"] = lambda: _write(store, HEALABLE)
+    calls["heal_rcs"] = [1, 1, 1, 1, 1]
+    with pytest.raises(Bili2nbError) as ei:
+        auth.run_login("chrome")
+    assert len(_refresh_cmds(calls)) == auth.HEAL_ATTEMPTS * (auth.MAX_RECAPTURES + 1)
+    assert "原有登录状态保持不变" in ei.value.message and store.read_bytes() == before
+
+
+def test_heal_succeeding_on_a_later_attempt(calls, store):
+    calls["effect"] = lambda: _write(store, HEALABLE)
+    n = {"i": 0}
+
+    def heal():
+        n["i"] += 1
+        if n["i"] == 3:
+            _write(store, GOOD)
+
+    calls["heal_effect"] = heal
+    auth.run_login("chrome")
+    assert len(_refresh_cmds(calls)) == 3 and auth.missing_cookies(store) == []
+
+
+def test_heal_total_time_is_bounded(calls, store, monkeypatch):
+    clock = {"t": 0.0}
+    monkeypatch.setattr(auth, "_monotonic", lambda: clock["t"])
+    monkeypatch.setattr(auth, "_sleep", lambda s: clock.__setitem__("t", clock["t"] + 100))
+    calls["effect"] = lambda: _write(store, HEALABLE)
+    with pytest.raises(Bili2nbError):
+        auth.run_login("chrome")
+    assert len(_refresh_cmds(calls)) < auth.HEAL_ATTEMPTS * (auth.MAX_RECAPTURES + 1)
+
+
+def test_unhealable_capture_is_recaptured_once_without_pointless_heal(calls, store, capsys):
+    """The real failure: SID but no OSID/APISID -> the SDK heal would decline offline, so don't call it."""
+    runs = {"n": 0}
+
+    def effect():
+        runs["n"] += 1
+        _write(store, REAL_FAIL if runs["n"] == 1 else GOOD)  # 2nd run reuses the browser session
+
+    calls["effect"] = effect
+    auth.run_login("chrome")
+    assert len(_login_cmds(calls)) == 2 and not _refresh_cmds(calls)
+    assert auth.missing_cookies(store) == [] and "再捕获一次" in capsys.readouterr().err
+
+
+def test_recapture_is_bounded_and_old_state_is_restored(calls, store):
+    _write(store, GOOD)
+    before = store.read_bytes()
+    calls["effect"] = lambda: _write(store, REAL_FAIL)
+    with pytest.raises(Bili2nbError) as ei:
+        auth.run_login("chrome")
+    assert len(_login_cmds(calls)) == auth.MAX_RECAPTURES + 1 and not _refresh_cmds(calls)
+    assert store.read_bytes() == before and "__Secure-1PSIDTS" in ei.value.message
+
+
+def test_first_login_heal_failure_leaves_no_incomplete_file(calls, store):
+    calls["effect"] = lambda: _write(store, HEALABLE)
+    with pytest.raises(Bili2nbError) as ei:
+        auth.run_login("chrome")
+    assert not store.exists() and "没有保存任何登录状态" in ei.value.message
+
+
+def test_closed_browser_is_not_recaptured(calls, store):
+    _write(store, GOOD)
+    calls["rcs"] = [1]
+    with pytest.raises(Bili2nbError):
+        auth.run_login("chrome")
+    assert len(_login_cmds(calls)) == 1
+
+
+def test_heal_and_recapture_output_never_contains_cookie_values(calls, store, capsys):
+    secret = "SUPERSECRETVALUE123"
+    secret_state = {"cookies": [{"name": "SID", "value": secret}, {"name": "OSID", "value": secret}]}
+    calls["effect"] = lambda: _write(store, secret_state)
+    with pytest.raises(Bili2nbError) as ei:
+        auth.run_login("chrome")
+    out = capsys.readouterr()
+    assert secret not in out.err + out.out + ei.value.message + (ei.value.detail or "")

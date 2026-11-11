@@ -128,3 +128,10 @@
 - 保护旧登录：`run_login` 登录前备份 `storage_state.json`，之后校验 SDK 的必需 Cookie（`SID`、`__Secure-1PSIDTS`，名称+非空）；不齐全 / 退出码非 0 / Ctrl-C → 恢复备份（首次登录则删除不完整文件），提示"原有登录状态保持不变"。崩溃遗留的备份下次启动时自动恢复。不打印、不记录 Cookie 值。
 - 闪退根因（源码推断，未实测）与"复用默认浏览器"评估见 [LOGIN_EVALUATION.md](LOGIN_EVALUATION.md)：SDK 在见到 `SID` 的瞬间抓取并**自己关闭窗口**，此时 `__Secure-1PSIDTS` 常还没下发，且它设计上仍会写盘。
 - 测试：重写 `tests/unit/test_login.py`（27 项，全部离线）。未做：真实登录验证；Windows/Linux 检测路径的真机验证。
+
+## V1.2.7：登录候选状态 + 补全 / 再捕获（2026-11-12，本地分支 `fix/login-system-browser`，未推送）
+- 起因：用户真机用新分支登录，保护生效（旧状态不变），但 SDK 只抓到 5 个 cookie（缺 `__Secure-1PSIDTS`，也缺 `OSID`/`APISID`/`SAPISID`），仍拿不到完整登录。
+- 源码结论（详见 LOGIN_EVALUATION §2.1）：heal 是一次 `RotateCookies` POST，要求已有 `SID` 与次级绑定（`OSID` 或 `APISID`+`SAPISID`）；缺绑定时在发请求之前就放弃，所以真机那份状态靠 heal **补不全**。
+- 实现：`run_login` 把 SDK 保存的状态当候选。有绑定缺 PSIDTS → 有限次 `notebooklm auth refresh --quiet`（3 次 / 间隔 5 s / 总时长 ≤ 60 s，联网，输出丢弃，提示"正在补全登录凭据…"）；没有绑定 → 同一浏览器 profile 再捕获 1 次；仍失败才恢复备份（首次登录则删除）。退出码非 0（被关闭/超时）不重试。备份逻辑保留，不打印 cookie 值。
+- 测试：`test_login.py` 增至 37 项（补全成功/失败/后续成功、时间上限、真机 5 cookie 场景走再捕获、有界、首次登录无残留、输出无 cookie 值）。
+- 未真实验证：再捕获能否真的拿到次级绑定与 PSIDTS（推断）；补全在真实网络下是否成功。

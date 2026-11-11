@@ -35,6 +35,17 @@ SDK 登录实现（`run_browser_capture`）：
 - SDK "SID 一出现就抓取并关窗"的时机在 SDK 内部，我们不改。若 Google 在该时刻尚未下发 `__Secure-1PSIDTS`，这次登录就会被判为未完成。此时 profile 里已保留 Google 会话，**重试通常会更快完成**（推测，需要用户在真实机器上验证）。
 - 是否存在 Google 对自动化 Chrome 的额外拦截，需要真实登录才能确认。
 
+### 2.1 SDK 的 `__Secure-1PSIDTS` 补全（heal）到底怎么触发（0.8.6 源码，真机失败后补充）
+
+真机日志：`Found cookies: OTZ, SID, __Secure-1PSID, __Secure-3PSID, HSID`（仅 5 个），SDK 说"下一条命令会从磁盘重试补全"。源码结论：
+
+- heal 不是浏览器行为，而是**一次** `POST https://accounts.google.com/RotateCookies`（`_recover_psidts_inline`），用已保存的 cookie 去换 `__Secure-1PSIDTS`。登录当时先在内存里试一次（`recover_psidts_in_memory`），失败仍写盘；之后任何会取 token 的命令（`notebooklm auth refresh` → `fetch_tokens` → `load_with_recovery`）会再试一次磁盘版。
+- 前提（全部满足才会发请求）：存在 `SID`；没有可路由的 PSIDTS；**次级绑定齐全：`OSID`，或 `APISID`+`SAPISID`**；跨进程锁与节流可用。不需要先访问 NotebookLM 页面，但需要联网访问 accounts.google.com。
+- **真机那 5 个 cookie 既没有 `OSID` 也没有 `APISID/SAPISID`**，所以 heal 在发请求之前就会放弃——"之后靠 heal 补"对这份状态**不会成功**，再多重试也没用。次级绑定 cookie 要等浏览器在登录流程后段/应用主机上才会下发，而 SDK 在刚看到 `SID` 时就抓取，之后只做两次 `goto(wait_until="commit")` 就导出，没有再等。
+- 所以 SDK 的"重试 heal"只适用于"有绑定、缺 PSIDTS"的状态。
+
+我们这层的处理（`auth.run_login`）：SDK 保存的状态只算候选；①有绑定缺 PSIDTS → 联网执行 `notebooklm auth refresh --quiet`（最多 3 次、间隔 5 秒、总时长 ≤ 60 秒，输出被丢弃，只打印"正在补全登录凭据…"）；②没有绑定 → 不做无意义的 heal，改为用**同一个浏览器 profile 再跑一次 SDK 登录**（最多 1 次；持久化 profile 里保留着 Google 会话，SDK 对"已登录的 profile"有专门的快速路径，且第一次捕获之后浏览器又访问过应用主机，能下发的 cookie 更多——这是**推断，未实测**）；③仍不齐全才恢复旧登录。浏览器被关闭/超时（退出码非 0）不重试。
+
 ## 3. D：直接复用用户已登录的默认浏览器（仅调研，未实现）
 
 | 方案 | 做法 | 风险 / 限制 |
