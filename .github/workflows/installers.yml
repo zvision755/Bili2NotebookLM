@@ -1,0 +1,145 @@
+# One-line installer tests (install.sh / install.ps1) on GitHub-hosted runners.
+#
+# STATUS: WRITTEN BUT NEVER RUN. This workflow has not been executed on GitHub yet (it lives on a
+# local branch until the project owner decides to push). Every job below is therefore an
+# unverified expectation, not a result; see docs/INSTALLER.md and docs/ACCEPTANCE.md (Gate 7).
+#
+# Runner labels were checked against the GitHub docs ("GitHub-hosted runners" reference):
+#   ubuntu-latest (x64), ubuntu-24.04-arm (arm64), macos-15 (arm64), macos-15-intel (x64),
+#   windows-latest (x64), windows-11-arm (arm64) - all free for public repositories.
+#
+# Each job starts from a runner WITHOUT our tooling (no setup-uv step): the installer must bring
+# uv itself, install ffmpeg via the system package manager, install bili2nb from this checkout
+# (--source), pass `bili2nb doctor` + scripts/ci_smoke.py, re-run idempotently, then uninstall.
+name: Installers
+
+on:
+  workflow_dispatch:
+  pull_request:
+    paths:
+      - install.sh
+      - install.ps1
+      - overrides.txt
+      - pyproject.toml
+      - scripts/ci_smoke.py
+      - tests/unit/test_installers.py
+      - .github/workflows/installers.yml
+
+# Least privilege: read-only token, no secrets, no Google credentials, no real NotebookLM calls.
+permissions:
+  contents: read
+
+concurrency:
+  group: installers-${{ github.ref }}
+  cancel-in-progress: true
+
+env:
+  # Third-party actions are pinned to full commit SHAs (tags can be moved):
+  #   actions/checkout  v4.2.2  11bd71901bbe5b1630ceea73d27597364c9af683
+  NO_COLOR: "1"
+
+jobs:
+  unix:
+    name: install.sh / ${{ matrix.name }}
+    runs-on: ${{ matrix.runner }}
+    timeout-minutes: 30
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - { name: linux-x86_64, runner: ubuntu-latest }
+          - { name: linux-aarch64, runner: ubuntu-24.04-arm }
+          - { name: macos-arm64, runner: macos-15 }
+          - { name: macos-x86_64, runner: macos-15-intel }
+    steps:
+      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683 # v4.2.2
+        with:
+          persist-credentials: false
+
+      - name: Dry run changes nothing
+        run: sh ./install.sh --dry-run --source "$GITHUB_WORKSPACE"
+
+      - name: Install (uv, ffmpeg, fonts and bili2nb all come from the installer)
+        run: sh ./install.sh --yes --source "$GITHUB_WORKSPACE"
+
+      - name: doctor + smoke test of the installed commands
+        run: |
+          export PATH="$(uv tool dir --bin):$PATH"
+          cd "$HOME"
+          bili2nb --help > /dev/null
+          bili2notebooklm --help > /dev/null
+          bili2nb doctor
+          python3 "$GITHUB_WORKSPACE/scripts/ci_smoke.py" --cmd bili2nb
+          python3 "$GITHUB_WORKSPACE/scripts/ci_smoke.py" --cmd bili2notebooklm
+
+      - name: Re-run is an idempotent upgrade
+        run: sh ./install.sh --yes --no-system-packages --source "$GITHUB_WORKSPACE"
+
+      - name: Uninstall removes the commands
+        run: |
+          sh ./install.sh --uninstall
+          export PATH="$(uv tool dir --bin):$PATH"
+          if command -v bili2nb; then echo "bili2nb still present"; exit 1; fi
+
+  windows:
+    name: install.ps1 / ${{ matrix.name }}
+    runs-on: ${{ matrix.runner }}
+    timeout-minutes: 40
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - { name: windows-x64, runner: windows-latest, flags: "" }
+          # Native arm64 is expected to be refused (no win_arm64 wheel for opencv-python-headless);
+          # the experimental x64-emulation route is exercised with -AllowX64Emulation.
+          - { name: windows-arm64, runner: windows-11-arm, flags: "-AllowX64Emulation" }
+    defaults:
+      run:
+        shell: pwsh
+    steps:
+      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683 # v4.2.2
+        with:
+          persist-credentials: false
+
+      - name: Dry run changes nothing (also through `iex`, the one-line form)
+        run: |
+          ./install.ps1 -DryRun -Source $env:GITHUB_WORKSPACE ${{ matrix.flags }}
+          if ($LASTEXITCODE -ne 0) { exit 1 }
+          $env:BILI2NB_DRY_RUN = '1'; $env:BILI2NB_SOURCE = $env:GITHUB_WORKSPACE
+          $env:BILI2NB_ALLOW_X64_EMULATION = '${{ matrix.flags != '' && '1' || '0' }}'
+          Get-Content ./install.ps1 -Raw | Invoke-Expression
+          if ($LASTEXITCODE -ne 0) { exit 1 }
+
+      - name: arm64 without the opt-in flag is refused with exit code 10
+        if: matrix.name == 'windows-arm64'
+        run: |
+          ./install.ps1 -DryRun -Source $env:GITHUB_WORKSPACE
+          if ($LASTEXITCODE -ne 10) { Write-Error "expected exit code 10, got $LASTEXITCODE"; exit 1 }
+          $global:LASTEXITCODE = 0   # the expected 10 must not become the step's exit code
+
+      - name: Install (uv, ffmpeg via winget and bili2nb come from the installer)
+        run: ./install.ps1 -Yes -Source $env:GITHUB_WORKSPACE ${{ matrix.flags }}
+
+      - name: doctor + smoke test of the installed commands
+        run: |
+          $bin = (& "$HOME\.local\bin\uv.exe" tool dir --bin).Trim()
+          $env:Path = "$bin;$env:Path"
+          Set-Location $HOME
+          bili2nb --help | Out-Null
+          bili2notebooklm --help | Out-Null
+          bili2nb doctor
+          if ($LASTEXITCODE -ne 0) { exit 1 }
+          python "$env:GITHUB_WORKSPACE/scripts/ci_smoke.py" --cmd bili2nb
+          if ($LASTEXITCODE -ne 0) { exit 1 }
+
+      - name: Re-run is an idempotent upgrade
+        run: |
+          ./install.ps1 -Yes -NoSystemPackages -Source $env:GITHUB_WORKSPACE ${{ matrix.flags }}
+          if ($LASTEXITCODE -ne 0) { exit 1 }
+
+      - name: Uninstall removes the commands
+        run: |
+          ./install.ps1 -Uninstall
+          if ($LASTEXITCODE -ne 0) { exit 1 }
+          $bin = (& "$HOME\.local\bin\uv.exe" tool dir --bin).Trim()
+          if (Test-Path (Join-Path $bin 'bili2nb.exe')) { Write-Error 'bili2nb.exe still present'; exit 1 }

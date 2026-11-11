@@ -113,3 +113,10 @@
 - 修复（TDD）：收尾核对后新增 `sweep_stuck_stubs`，仅删除"卡住 + 不在任务记录里 + 标题等于本任务上传过的文件名"的来源。离线测试 642 项全绿。真实笔记本里已存在的空壳经用户同意后已删除，云端读回 50 个来源全部 READY。
 - 用户网页验证：11 题均通过、质量可接受（概括反馈，未逐题记录引用来源）；确认 50 个来源、音频与 PDF 成对且边界对齐。V-4 = PASS。
 - 未做（仅建议）：并行上传、上传续传跨重试、大视频确认提示。
+
+## 一键安装脚本（2026-11-12，本地分支 `feat/installers`，未推送）
+- 新增 `install.sh`（macOS/Linux，x86_64/arm64）与 `install.ps1`（Windows），详见 [INSTALLER.md](INSTALLER.md)：识别平台 → 缺则装 uv（官方安装器）→ 缺则装 ffmpeg/字体（先确认）→ `uv tool install` → PATH → `bili2nb doctor`。支持 `--yes`、`--dry-run`、`--no-system-packages`、`--ref`、`--source`、`--python`、`--uninstall`；退出码区分不支持平台(10)/缺权限(11)/网络(12)/安装失败(13)/doctor 失败(14)。
+- 可行性核对：`uv pip compile --python-platform … --only-binary :all:`，5 个平台 × py3.11–3.13 可解析；Windows arm64 因 `opencv-python-headless` 无 win_arm64 wheel 不可解析，脚本默认拒绝，另给实验性 `-AllowX64Emulation`（未验证）。
+- `overrides.txt` 仍然需要（实测不带它会同时装上 `opencv-python` 与 `-headless`）；脚本内置同一行，测试保证一致。
+- 顺带：Linux PDF 中文字体候选路径新增 Fedora/Arch/openSUSE 的 `wqy-microhei.ttc`（`pdf.py`），让非 Debian 发行版装字体后 `doctor` 的 pdf-font 检查能通过。
+- 测试：`tests/unit/test_installers.py`（PATH 垫片沙盒，离线）；macOS arm64 隔离沙盒真实安装/重跑/卸载通过；Rosetta 不可用，x86_64 未验证；本机无 `shellcheck`/`pwsh`，对应检查跳过。`.github/workflows/installers.yml` 已写但**从未运行**。

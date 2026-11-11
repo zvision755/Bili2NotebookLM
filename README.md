@@ -13,7 +13,29 @@ CLI 会自动下载音频、抽取关键画面生成 PDF、**新建一个笔记�
 > 本机命令行。**macOS** 做过完整真实验证（含真实 NotebookLM 导入）；**macOS / Windows / Linux** 都由 GitHub Actions 自动测试（安装、离线测试、`doctor`、全局命令启动），但 Windows、Linux 上的真实 Google 登录与 NotebookLM 导入尚未验证。只处理你有权访问的公开视频；请遵守 B 站与版权规定，媒体文件只保存在本机。
 > NotebookLM 部分依赖**非官方**库 [notebooklm-py](https://github.com/teng-lin/notebooklm-py)（已固定 0.8.6），Google 可能随时改动接口导致失效。
 
-## 快速开始
+## 一键安装
+
+> **状态：待发布。** 一键脚本目前只在本地分支，尚未推送到 GitHub，下面的链接发布后才会生效；在此之前请用下面「快速开始」的手动方式。脚本只在 macOS arm64 上做过真实（沙盒）安装验证，其余平台**待验证**，详见 [docs/INSTALLER.md](docs/INSTALLER.md)。
+
+macOS / Linux（x86_64、arm64）：
+
+```sh
+curl --proto '=https' --tlsv1.2 -fsSL https://raw.githubusercontent.com/zvision755/Bili2NotebookLM/main/install.sh | sh
+```
+
+Windows（PowerShell，x64；Windows ARM64 目前不支持原生安装）：
+
+```powershell
+irm https://raw.githubusercontent.com/zvision755/Bili2NotebookLM/main/install.ps1 | iex
+```
+
+脚本会先打印"将要做什么"，自动装 uv（官方安装器）、缺失的 ffmpeg（macOS 用 Homebrew，Linux 用 apt/dnf/pacman/zypper，Windows 用 winget；需要 sudo 时会先问你），再用 uv 装出 `bili2nb` / `bili2notebooklm` 两个命令（不需要自己装 Python 或 git），最后运行 `bili2nb doctor`。它**不会**替你登录 Google：装完后你自己运行 `bili2nb setup`。
+
+- 想先看清楚再跑：先下载 `install.sh`（或 `install.ps1`），读完后运行；加 `--dry-run`（PowerShell：`-DryRun`）只打印计划、不做任何改动。
+- 不想被询问：加 `--yes`（`-Yes`）；不想让脚本动系统包：加 `--no-system-packages`（`-NoSystemPackages`）。通过管道传参数：`... | sh -s -- --yes`。
+- 重新运行同一条命令就是升级。卸载：`sh install.sh --uninstall`（PowerShell：`.\install.ps1 -Uninstall`），或 `uv tool uninstall bili2nb`；不会删你的工作目录和 Google 登录状态。
+
+## 快速开始（手动安装）
 
 需要先装三样东西：**uv**（Python 工具管理器）、**ffmpeg**、**git**。下面每一步都只需做一次。
 

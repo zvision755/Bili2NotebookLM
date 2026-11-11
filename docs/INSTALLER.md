@@ -1,0 +1,135 @@
+# 一键安装脚本（`install.sh` / `install.ps1`）
+
+> 状态（2026-11-12）：脚本、单元测试和 CI 工作流都**只在本地分支 `feat/installers`**，尚未推送，GitHub Actions 工作流**从未运行过**。
+> 下文中的 `raw.githubusercontent.com/.../<ref>/install.*` 链接要等代码发布到 GitHub 后才会生效。
+
+## 用法
+
+macOS / Linux：
+
+```sh
+curl --proto '=https' --tlsv1.2 -fsSL https://raw.githubusercontent.com/zvision755/Bili2NotebookLM/main/install.sh | sh
+# 传参数：... | sh -s -- --yes
+# 想先看再跑：curl ... -o install.sh ; less install.sh ; sh install.sh --dry-run
+```
+
+Windows（PowerShell）：
+
+```powershell
+irm https://raw.githubusercontent.com/zvision755/Bili2NotebookLM/main/install.ps1 | iex
+# 传参数：& ([scriptblock]::Create((irm https://raw.githubusercontent.com/zvision755/Bili2NotebookLM/main/install.ps1))) -Yes
+# 或先下载：powershell -NoProfile -ExecutionPolicy Bypass -File .\install.ps1 -DryRun
+```
+
+| 选项（sh / ps1） | 作用 |
+|---|---|
+| `--yes` / `-Yes` | 不再询问是否执行系统包安装（可能用 sudo / winget） |
+| `--dry-run` / `-DryRun` | 只打印计划，不做任何改动 |
+| `--no-system-packages` / `-NoSystemPackages` | 不装 ffmpeg / 字体，只装 uv 和 bili2nb |
+| `--ref REF` / `-Ref REF` | 分支或标签，默认 `main`（发布后可改成标签） |
+| `--source SRC` / `-Source SRC` | 本地目录/压缩包或 https 归档 URL（测试用，指向本地检出） |
+| `--python VER` / `-Python VER` | uv 使用的 Python 版本，默认 3.12 |
+| `--uninstall` / `-Uninstall` | 卸载 `bili2nb`（不删工作目录、任务库、Google 登录状态） |
+| `-AllowX64Emulation`（仅 Windows） | 在 Windows 11 ARM64 上改用 x64 Python（实验性，见下） |
+
+环境变量等价：`BILI2NB_REF`、`BILI2NB_SOURCE`、`BILI2NB_PYTHON`；PowerShell 还有 `BILI2NB_YES=1`、`BILI2NB_DRY_RUN=1`、`BILI2NB_NO_SYSTEM_PACKAGES=1`、`BILI2NB_UNINSTALL=1`、`BILI2NB_ALLOW_X64_EMULATION=1`（因为 `irm | iex` 没法传参数）。`BILI2NB_UV_INSTALLER_URL` 可覆盖 uv 安装器地址（只接受 https）。
+
+重复运行就是升级（`uv tool install --force --refresh`）。
+
+## 脚本做什么
+
+1. 识别系统与架构；不支持的组合给出提示并退出（见退出码）。
+2. 缺 `uv` 就下载并运行 uv 官方安装器（`https://astral.sh/uv/install.sh` / `install.ps1`），并设 `UV_NO_MODIFY_PATH=1`，让 PATH 只在第 5 步统一修改一次。
+3. 缺 `ffmpeg`/`ffprobe` 就用系统包管理器装：macOS `brew install ffmpeg`（没有 Homebrew 只给说明，不替你装 Homebrew）；Linux 用 `apt-get`（`ffmpeg` + `fonts-wqy-microhei`）/ `dnf`（`ffmpeg-free` + `wqy-microhei-fonts`）/ `pacman`（`ffmpeg` + `wqy-microhei`）/ `zypper`（`ffmpeg` + `wqy-microhei-fonts`）；其他发行版或没有 sudo/root 时给出手动步骤；Windows `winget install --id Gyan.FFmpeg -e`。需要提权时**先列出命令并询问**（`--yes` 跳过）；没有终端又没给 `--yes` 就直接退出（退出码 3），什么都不改。
+4. `uv tool install --force --refresh --python 3.12 --overrides <临时文件> <来源>`：隔离环境，Python 由 uv 提供，**不需要系统 Python 和 git**。
+5. 若 `uv tool dir --bin` 不在 PATH，运行 `uv tool update-shell`（追加一行 PATH 到 shell 启动文件，如 `~/.zshenv`、`~/.bashrc`、`~/.profile`；Windows 改用户 PATH），并提示重新打开终端。
+6. 运行 `bili2nb doctor`，提示下一步 `bili2nb setup`。**脚本不会自动运行 `setup`，也不读取、打印任何 Google 凭证。**
+
+执行前一律先打印"将要做什么"清单。
+
+### 退出码
+
+| 码 | 含义 |
+|---|---|
+| 0 | 成功（可能有警告） |
+| 1 | 你在确认提示里选了否 |
+| 2 | 参数错误 |
+| 3 | 需要确认但没有终端且未给 `--yes`（未做任何改动） |
+| 10 | 不支持的平台 / 架构 |
+| 11 | 缺权限（需要 root 但既不是 root 也没有 sudo；未做任何改动） |
+| 12 | 网络失败（下载 uv 安装器） |
+| 13 | 安装失败（uv、`uv tool install`、PATH 等） |
+| 14 | 已安装，但 `bili2nb doctor` 报告了必须修复的问题（如 ffmpeg 缺失） |
+
+### 来源方式：归档 URL，而不是 `git+https`
+
+默认用 `https://github.com/zvision755/Bili2NotebookLM/archive/<ref>.tar.gz`（Windows 用 `.zip`）作为 `uv tool install` 的来源。取舍：不需要装 git、下载量小、分支和标签写法一致；代价是不能固定到某个提交（分支会随时间移动），发布后建议用标签。`--source` 给本地目录时直接安装该目录。
+
+### 能否去掉 `overrides.txt`？——不能（已实测）
+
+`scenedetect` 0.7.x 的元数据写死依赖 `opencv-python`，而项目要用 `opencv-python-headless`，两者共用 `cv2/` 目录会互相覆盖。实测：沙盒里不带 `--overrides` 执行 `uv tool install .`，`opencv-python` 和 `opencv-python-headless` **同时被装上**（`pyproject.toml` 里的 `[tool.uv] override-dependencies` 在 `uv tool install` 时不生效）。`scenedetect` 在 `src/bili2nb/media/frames.py` 里被实际使用，去掉它会降低功能，所以保留。安装脚本把同一行内容（`opencv-python; sys_platform == 'never'`）内置，运行时写到临时文件再传给 `--overrides`，不需要额外下载；单元测试保证它与 `overrides.txt` 内容一致。
+
+## 支持矩阵
+
+分两层，**不要混为一谈**：
+
+- **依赖解析核对**：`uv pip compile pyproject.toml --overrides overrides.txt --python-platform <三元组> --python-version <3.11|3.12|3.13> --only-binary :all:`（uv 0.13.7，2026-11-12）。只证明"所有依赖在 PyPI 上有该平台的预编译 wheel，能解出一组版本"，**不等于能装、能跑**。
+- **真实安装验证**：真正把脚本跑一遍。只有跑过的才写"已验证"。
+
+| 平台 | 依赖解析（py3.11 / 3.12 / 3.13） | 本机真实验证 | GitHub Actions 验证 |
+|---|---|---|---|
+| macOS arm64（`aarch64-apple-darwin`） | 可解析 / 可解析 / 可解析 | **已验证**（沙盒，见下） | 待验证（`macos-15`，工作流未运行） |
+| macOS x86_64（`x86_64-apple-darwin`） | 可解析 ×3 | 未验证（本机 Rosetta 不可用，且按要求未安装） | 待验证（`macos-15-intel`） |
+| Linux x86_64（`x86_64-unknown-linux-gnu`） | 可解析 ×3 | 未验证（只有 uname 垫片级的单元测试） | 待验证（`ubuntu-latest`） |
+| Linux aarch64（`aarch64-unknown-linux-gnu`） | 可解析 ×3 | 未验证（同上） | 待验证（`ubuntu-24.04-arm`） |
+| Windows x64（`x86_64-pc-windows-msvc`） | 可解析 ×3 | 未验证（本机无 pwsh/Windows） | 待验证（`windows-latest`） |
+| Windows arm64（`aarch64-pc-windows-msvc`） | **不可解析 ×3**：`opencv-python-headless` 没有 `win_arm64` wheel（其余包 `curl_cffi`、`playwright`、`pillow`、`numpy`、`reportlab`、`notebooklm-py` 及其依赖都有） | 未验证 | 待验证（`windows-11-arm`） |
+
+Windows arm64 的处理：默认**拒绝安装并说明原因**（退出码 10）。提供实验性出口 `-AllowX64Emulation`：让 uv 使用 x64 版 Python（`cpython-3.12-windows-x86_64`），靠 Windows 11 ARM 的 x64 模拟运行。x64 组合在依赖层面可解析，但这条路**没有任何真实验证**（本机无法验证，CI 的 `windows-11-arm` 任务会第一次实际试它），且 Windows 10 ARM 不支持 x64 模拟。
+
+Linux 补充说明：
+- 只支持 glibc 发行版；musl（Alpine）直接拒绝（wheel 为 manylinux）。
+- Debian/Ubuntu 用 apt 是主要路径；dnf / pacman / zypper 的包名与命令来自对各发行版的了解，**未在对应发行版上跑过**。Fedora 的 `ffmpeg-free` 缺少部分专利编码器，若转换失败需改装 RPM Fusion 的完整 `ffmpeg`；RHEL 系需要 EPEL/RPM Fusion，失败时脚本只警告并给出手动步骤，不中断。
+- 为了让 PDF 封面能嵌入中文，`src/bili2nb/media/pdf.py` 的 Linux 字体候选路径新增了 Fedora、Arch、openSUSE（路径为推测）的 `wqy-microhei.ttc` 位置；仅 Debian 路径是之前就有的。
+
+## 安全与透明
+
+- 脚本全文可读；`set -eu`（sh）/ `$ErrorActionPreference='Stop'`（PowerShell）。
+- 所有下载强制 https：`curl --proto '=https' --tlsv1.2`（无 curl 时 `wget --https-only --secure-protocol=TLSv1_2`）；PowerShell 强制 TLS 1.2。`--source`/uv 安装器 URL 不接受 `http://`。
+- **唯一执行的远程脚本是 uv 官方安装器**（`astral.sh`，Astral 是 uv 的作者，也是本脚本信任的唯一第三方）；先下载到临时文件再执行，而不是 `curl | sh` 管道。不从项目仓库下载并执行其他脚本。想完全自控，请先自己装好 uv，脚本会直接使用已有的。
+- 不收集遥测；不读取、打印 Google 凭证；不运行 `bili2nb setup`（登录由你自己完成）。
+- 只改动：uv 安装目录（`~/.local/bin`）、uv 的工具目录、可能一行 PATH 配置，以及（经确认的）系统包。Windows 不改执行策略、不改系统设置。
+- 开头打印完整计划；`--dry-run` 不写任何文件。
+
+## 卸载
+
+```sh
+sh install.sh --uninstall        # 或：uv tool uninstall bili2nb
+```
+```powershell
+.\install.ps1 -Uninstall         # 或：uv tool uninstall bili2nb
+```
+
+只移除 `bili2nb` / `bili2notebooklm` 命令。**有意保留**：工作目录和任务库（`bili2nb doctor` 会显示路径）、Google 登录状态（`~/.notebooklm`，建议同时在 Google 账号里撤销授权）、uv 本身、ffmpeg 和字体、PATH 里已加的那一行。脚本末尾会打印这些位置和手动清理方法。
+
+## 测试证据
+
+本地（2026-11-12，macOS arm64，uv 0.13.7）：
+
+- **沙盒真实安装**（`HOME`、`XDG_*`、`UV_TOOL_DIR`、`UV_TOOL_BIN_DIR`、`UV_PYTHON_INSTALL_DIR` 全指向临时目录，uv 缓存复用；PATH 里保留系统已有的 uv 和 ffmpeg；`--no-system-packages --source <本地检出>`）：
+  - 首次安装：装出 `bili2nb` 与 `bili2notebooklm`，两个命令 `--help` 正常，`bili2nb doctor` 全部 OK（仅 Google 登录/Chromium 为预期 WARN），沙盒 `.zshenv` 中写入了 PATH 行。
+  - 重跑：打印"existing installation found … upgrading/reinstalling"，退出码 0（幂等）。
+  - `--uninstall`：两个命令被移除，`uv tool list` 为空；再次卸载提示"Nothing to do"。
+- **uv 缺失 + 默认来源**（PATH 只有 `/usr/bin:/bin`，不带 `--source`）：脚本从 `astral.sh` 下载并运行 uv 官方安装器（`UV_NO_MODIFY_PATH=1`），再从 GitHub 归档 `.../archive/main.tar.gz`（当时 `main` 即 V1.2）装出两个命令；ffmpeg 不在 PATH 时 `doctor` 报 FAIL，脚本按设计以退出码 14 结束。（该测试有一次 `astral.sh` 连接被重置的瞬时网络失败，脚本正确地以退出码 12 退出，重试后通过。）
+- **用户真实环境前后对比**：`uv tool list`、`~/.local/bin` 列表、`~/.zshrc`/`~/.zprofile`/`~/.bashrc`/`~/.bash_profile` 校验和均未变化。
+- **未做**：x86_64（Rosetta 不可用，未为此安装）、真实的 apt/dnf/pacman/zypper/winget 安装、Windows/PowerShell 的任何真实运行（本机无 `pwsh`；`install.ps1` 只做了静态检查，从未被解释器执行过）。
+- 离线单元测试 `tests/unit/test_installers.py`：用 PATH 垫片（`uname`、`uv`、`curl`、`sudo`、各包管理器、`bili2nb`）在沙盒 HOME 里真正执行 `install.sh`，覆盖架构识别、不支持平台提示与退出码、各包管理器的 `--dry-run` 计划、参数解析、无 sudo（11）、无终端（3）、网络失败（12）、安装失败（13）、doctor 失败（14）、`--yes` 完整流程、幂等重跑、卸载，以及脚本安全性的静态断言。`shellcheck` 与 `pwsh` 不在本机，对应测试自动跳过。
+
+## 已知限制
+
+- 上表中"待验证"的项目都需要在 GitHub Actions（`.github/workflows/installers.yml`）或真实机器上跑过才能改成"已验证"。
+- 默认来源是分支归档，未固定提交；发布标签后应改用标签并考虑校验。
+- `curl | sh` 本质上要求信任脚本来源；这是为什么脚本保持短小、可读，并支持"先下载再运行"。
+- macOS 没有 Homebrew 时脚本不会代装 Homebrew。
+- Windows 上 `winget` 装完 ffmpeg 后 PATH 可能需要新终端才生效；脚本会刷新当前会话的 PATH，但这条路径未经真实验证。
+- 安装脚本只验证到 `bili2nb doctor`；真实登录与导入不在其范围内（仍是 macOS 已真实验证，Windows/Linux 未验证）。

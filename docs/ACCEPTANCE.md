@@ -152,3 +152,23 @@
 13. **导入后本地清理是精确的、以云端核对通过为前提的**：任务 COMPLETED 且本次已核对云端包含全部记录的来源，才清理；只清本任务用到的分 P 目录（含缓存复用的）与 `_merged/`；`<BV>/` 与批次清单仅在不再含其它分 P 时删除，同一 `<BV>/` 里未选中的分 P（`convert` 的产物）和无关文件原样保留；`--keep-files` / `--output`、失败 / 中断 / 云端核对失败 / 复用均不清理；符号链接与输出根之外的路径不会被删；清理失败只是 warning、不影响导入成功；`bili2nb clean` 默认 dry-run、`--yes` 才删，不碰 running、最新失败任务（除非点名 job id）与用户保留位置，`--json` stdout 纯净。真实导入后的清理效果留待下次真实导入时人工观察。
 
 一票否决：多 P 导入创建了多个笔记本、重复上传已成功的来源、把 Mock 当真实验收、泄漏 Cookie。
+
+## Gate 7 — 一键安装脚本（`install.sh` / `install.ps1`，本地分支 `feat/installers`，未推送）
+
+设计、支持矩阵与证据见 [INSTALLER.md](INSTALLER.md)。**依赖解析核对 ≠ 真实安装验证**，后者只有真正跑过才能写 PASS。
+
+离线 / 本机已完成：
+1. **PASS**（`tests/unit/test_installers.py`）：架构识别、不支持平台提示与退出码（10）、各包管理器 `--dry-run` 计划、参数解析（2）、无 sudo（11）、无终端未给 `--yes`（3）、网络失败（12）、安装失败（13）、doctor 失败（14）、完整流程、幂等重跑、卸载；脚本含 `set -eu`、只走 https、不运行 `bili2nb setup`、内置 overrides 与 `overrides.txt` 一致。
+2. **PASS**（依赖解析核对，uv 0.13.7，2026-11-12）：macOS arm64/x86_64、Linux x86_64/aarch64、Windows x64 × Python 3.11/3.12/3.13 全部可解析为预编译 wheel；**Windows arm64 不可解析**（`opencv-python-headless` 无 `win_arm64` wheel），脚本默认拒绝并说明。
+3. **PASS**（macOS arm64，隔离沙盒，真实安装）：首次安装 + `doctor` + 命令可用、幂等重跑、`--uninstall`；uv 缺失时下载官方安装器；默认 GitHub 归档来源可用；用户真实 `uv tool list` / `~/.local/bin` / shell 配置前后一致。
+4. 未能去掉 `overrides.txt`（实测同时装上两个 OpenCV 包），脚本内置同一行并由测试保证一致。
+
+BLOCKED（需要在 GitHub Actions 或真实机器上运行 `.github/workflows/installers.yml`，**工作流从未运行过**，且在 2026-11-21 前不会推送）：
+5. Linux x86_64 真实安装（`ubuntu-latest`，含 apt 装 ffmpeg/字体）。
+6. Linux aarch64 真实安装（`ubuntu-24.04-arm`）。
+7. macOS x86_64 真实安装（`macos-15-intel`；本机 Rosetta 不可用，未验证）。
+8. Windows x64 真实安装（`windows-latest`，含 winget 装 ffmpeg；`install.ps1` 从未被解释器执行过）。
+9. Windows arm64：默认拒绝的退出码 10，以及 `-AllowX64Emulation` 实验路径（`windows-11-arm`）。
+10. dnf / pacman / zypper 的包名与命令在对应发行版上的真实验证；`curl | sh` 与 `irm | iex` 的一行形式（需要代码发布后的 raw 链接）。
+
+一票否决：把"依赖能解析"说成"安装成功"、脚本自动运行 `bili2nb setup` 或触碰 Google 凭证、在未确认时执行 sudo/系统包安装、遇到不支持平台硬装。

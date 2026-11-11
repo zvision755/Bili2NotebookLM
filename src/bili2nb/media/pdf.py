@@ -41,7 +41,10 @@ def platform_font_candidates() -> list[tuple[str, int | None]]:
             (os.path.join(fonts, "simsun.ttc"), 0),
         ]
     return [
-        ("/usr/share/fonts/truetype/wqy/wqy-microhei.ttc", 0),
+        ("/usr/share/fonts/truetype/wqy/wqy-microhei.ttc", 0),  # Debian/Ubuntu fonts-wqy-microhei
+        ("/usr/share/fonts/wqy-microhei/wqy-microhei.ttc", 0),  # Fedora wqy-microhei-fonts
+        ("/usr/share/fonts/wenquanyi/wqy-microhei/wqy-microhei.ttc", 0),  # Arch wqy-microhei
+        ("/usr/share/fonts/truetype/wqy-microhei.ttc", 0),  # openSUSE wqy-microhei-fonts (assumed path)
         ("/usr/share/fonts/truetype/droid/DroidSansFallbackFull.ttf", None),
     ]
 

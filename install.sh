@@ -1,0 +1,485 @@
+#!/bin/sh
+# Bili2NotebookLM one-line installer for macOS and Linux (x86_64 and arm64/aarch64).
+#
+#   curl --proto '=https' --tlsv1.2 -fsSL \
+#     https://raw.githubusercontent.com/zvision755/Bili2NotebookLM/<ref>/install.sh | sh
+#   ... | sh -s -- --yes            # pass options when piping
+#   sh install.sh --dry-run          # or download first, read it, then run it
+#
+# What it does (it prints this plan before touching anything; --dry-run stops there):
+#   1. detect OS + CPU architecture (unsupported combinations stop with a clear message)
+#   2. install `uv` with its official installer if it is missing   (https://astral.sh/uv)
+#   3. install ffmpeg/ffprobe (+ a CJK font on Linux) with the system package manager if missing;
+#      this may need sudo, so it asks first (or use --yes). --no-system-packages skips it.
+#   4. `uv tool install` bili2nb + bili2notebooklm into an isolated environment managed by uv
+#      (uv also provides the Python; no system Python and no git needed). Re-running upgrades.
+#   5. make the commands available on PATH (`uv tool update-shell`) if needed
+#   6. run `bili2nb doctor` and print the next step (`bili2nb setup`; you log in yourself)
+#
+# It never logs in to Google, never reads credentials and sends no telemetry.
+# Options: --yes --dry-run --no-system-packages --ref REF --source PATH_OR_URL --python VER
+#          --uninstall --help          (see `sh install.sh --help`)
+# Exit codes: 0 ok | 1 declined/aborted | 2 bad usage | 3 not interactive and --yes is missing
+#             10 unsupported platform | 11 permission (sudo) | 12 network | 13 install failed
+#             14 installed, but `bili2nb doctor` reports problems
+
+set -eu
+
+REPO="zvision755/Bili2NotebookLM"
+REF="${BILI2NB_REF:-main}"
+SOURCE="${BILI2NB_SOURCE:-}"
+PYVER="${BILI2NB_PYTHON:-3.12}"
+UV_INSTALLER_URL="${BILI2NB_UV_INSTALLER_URL:-https://astral.sh/uv/install.sh}"
+YES=0
+DRY=0
+NO_SYS=0
+UNINSTALL=0
+
+# Same single line as overrides.txt (a unit test keeps them identical). scenedetect hard-requires
+# opencv-python, which would collide with opencv-python-headless (both own the cv2/ directory).
+OVERRIDES_LINE="opencv-python; sys_platform == 'never'"
+
+# Same candidates as src/bili2nb/media/pdf.py (TrueType CJK fonts ReportLab can embed).
+CJK_FONT_PATHS="/usr/share/fonts/truetype/wqy/wqy-microhei.ttc
+/usr/share/fonts/wqy-microhei/wqy-microhei.ttc
+/usr/share/fonts/wenquanyi/wqy-microhei/wqy-microhei.ttc
+/usr/share/fonts/truetype/wqy-microhei.ttc
+/usr/share/fonts/truetype/droid/DroidSansFallbackFull.ttf"
+
+TMPDIR_B2N=""
+EXTRA_STEPS=""   # manual to-dos collected along the way, printed at the end
+WARNINGS=0
+
+say() { printf '%s\n' "$*"; }
+warn() { WARNINGS=$((WARNINGS + 1)); printf 'WARNING: %s\n' "$*" >&2; }
+die() { # die CODE STEP MESSAGE...
+  code=$1; step=$2; shift 2
+  printf '\nERROR [%s]: %s\n' "$step" "$*" >&2
+  exit "$code"
+}
+have() { command -v "$1" >/dev/null 2>&1; }
+
+cleanup() {
+  if [ -n "$TMPDIR_B2N" ] && [ -d "$TMPDIR_B2N" ]; then rm -rf "$TMPDIR_B2N"; fi
+}
+trap cleanup EXIT
+trap 'exit 130' INT TERM
+
+usage() {
+  cat <<EOF
+Bili2NotebookLM installer (macOS / Linux, x86_64 / arm64)
+
+Usage: sh install.sh [options]
+
+  -y, --yes               do not ask before running system package installs (may use sudo)
+      --dry-run           print the plan and exit; change nothing
+      --no-system-packages  never install ffmpeg / fonts with the system package manager
+      --ref REF           branch or tag to install (default: main; env BILI2NB_REF)
+      --source SRC        install from a local directory/archive or an https archive URL
+                          instead of GitHub (testing; env BILI2NB_SOURCE)
+      --python VER        Python version uv should use (default: 3.12; env BILI2NB_PYTHON)
+      --uninstall         remove the bili2nb command (keeps your work dir and Google login)
+  -h, --help              show this help
+
+Environment: BILI2NB_UV_INSTALLER_URL overrides the uv installer URL (https only).
+Re-running the installer upgrades an existing installation.
+EOF
+}
+
+# ---- arguments -------------------------------------------------------------------------------
+need_val() { [ "$2" -ge 2 ] || die 2 arguments "option $1 needs a value (see --help)"; }
+while [ $# -gt 0 ]; do
+  case "$1" in
+    -y|--yes) YES=1 ;;
+    --dry-run) DRY=1 ;;
+    --no-system-packages) NO_SYS=1 ;;
+    --uninstall) UNINSTALL=1 ;;
+    --ref) need_val "$1" $#; REF=$2; shift ;;
+    --ref=*) REF=${1#--ref=} ;;
+    --source) need_val "$1" $#; SOURCE=$2; shift ;;
+    --source=*) SOURCE=${1#--source=} ;;
+    --python) need_val "$1" $#; PYVER=$2; shift ;;
+    --python=*) PYVER=${1#--python=} ;;
+    -h|--help) usage; exit 0 ;;
+    *) die 2 arguments "unknown option: $1 (see --help)" ;;
+  esac
+  shift
+done
+
+case "$REF" in ''|*[!A-Za-z0-9._/-]*|*..*|/*) die 2 arguments "invalid --ref '$REF' (letters, digits . _ - / only)" ;; esac
+case "$PYVER" in ''|*[!0-9.]*) die 2 arguments "invalid --python '$PYVER' (e.g. 3.12)" ;; esac
+case "$UV_INSTALLER_URL" in https://*) : ;; *) die 2 arguments "BILI2NB_UV_INSTALLER_URL must start with https://" ;; esac
+
+# ---- platform --------------------------------------------------------------------------------
+detect_platform() {
+  os_raw=$(uname -s 2>/dev/null || echo unknown)
+  arch_raw=$(uname -m 2>/dev/null || echo unknown)
+  case "$arch_raw" in
+    x86_64|amd64) ARCH=x86_64 ;;
+    arm64|aarch64) ARCH=arm64 ;;
+    *) ARCH="" ;;
+  esac
+  case "$os_raw" in
+    Darwin) OS=macos ;;
+    Linux) OS=linux ;;
+    MINGW*|MSYS*|CYGWIN*)
+      die 10 platform "Windows detected ($os_raw). Use the PowerShell installer instead:
+  irm https://raw.githubusercontent.com/$REPO/$REF/install.ps1 | iex" ;;
+    *) die 10 platform "unsupported operating system '$os_raw'. Supported: macOS, Linux (and Windows via install.ps1).
+Manual route: see 'Quick start' in https://github.com/$REPO#readme" ;;
+  esac
+  if [ -z "$ARCH" ]; then
+    die 10 platform "unsupported CPU architecture '$arch_raw' on $os_raw. Supported: x86_64 and arm64/aarch64.
+Some dependencies (e.g. opencv, curl_cffi, Playwright) publish no wheels for other CPUs."
+  fi
+  if [ "$OS" = linux ]; then
+    if [ -f /etc/alpine-release ] || { have ldd && ldd --version 2>&1 | grep -qi musl; }; then
+      die 10 platform "musl-based Linux (e.g. Alpine) is not supported: the dependencies need glibc (manylinux) wheels.
+Use a glibc distribution (Debian, Ubuntu, Fedora, Arch, openSUSE ...)."
+    fi
+    PRETTY=Linux
+    if [ -r /etc/os-release ]; then
+      # shellcheck disable=SC1091
+      PRETTY=$( . /etc/os-release 2>/dev/null; printf '%s' "${PRETTY_NAME:-Linux}" )
+    fi
+  else
+    PRETTY="macOS $(sw_vers -productVersion 2>/dev/null || echo '')"
+    if [ "$ARCH" = x86_64 ] && [ "$(sysctl -n hw.optional.arm64 2>/dev/null || echo 0)" = 1 ]; then
+      warn "this shell runs under Rosetta on an Apple Silicon Mac; installing the x86_64 build."
+    fi
+  fi
+}
+
+# ---- helpers: package manager, privileges, download -------------------------------------------
+pkg_manager() {
+  for pm in apt-get dnf yum pacman zypper; do
+    if have "$pm"; then printf '%s' "$pm"; return 0; fi
+  done
+  return 1
+}
+
+priv_prefix() { # prints "" (root), "sudo " or returns 1 (no way to elevate)
+  if [ "$(id -u)" = 0 ]; then printf ''; return 0; fi
+  if have sudo; then printf 'sudo '; return 0; fi
+  return 1
+}
+
+font_present() {
+  for f in $CJK_FONT_PATHS; do [ -e "$f" ] && return 0; done
+  return 1
+}
+
+fetch() { # fetch URL OUTFILE   (https only, TLS >= 1.2)
+  if have curl; then
+    curl --proto '=https' --tlsv1.2 -fsSL --retry 2 "$1" -o "$2"
+  elif have wget; then
+    wget --https-only --secure-protocol=TLSv1_2 -q -O "$2" "$1"
+  else
+    return 127
+  fi
+}
+
+find_uv() {
+  if have uv; then return 0; fi
+  for d in "${UV_INSTALL_DIR:-}" "${XDG_BIN_HOME:-}" "$HOME/.local/bin" "$HOME/.cargo/bin"; do
+    if [ -n "$d" ] && [ -x "$d/uv" ]; then PATH="$d:$PATH"; export PATH; return 0; fi
+  done
+  return 1
+}
+
+# ---- source specification --------------------------------------------------------------------
+resolve_source() {
+  if [ -z "$SOURCE" ]; then
+    SRC_DESC="https://github.com/$REPO/archive/$REF.tar.gz (ref: $REF)"
+    SRC_SPEC="bili2nb @ https://github.com/$REPO/archive/$REF.tar.gz"
+    return 0
+  fi
+  case "$SOURCE" in
+    https://*) SRC_DESC="$SOURCE"; SRC_SPEC="bili2nb @ $SOURCE" ;;
+    http://*|ftp://*|file://*) die 2 arguments "--source URLs must use https:// (got '$SOURCE')" ;;
+    *)
+      if [ -d "$SOURCE" ]; then
+        SRC_SPEC=$(cd "$SOURCE" && pwd)
+      elif [ -f "$SOURCE" ]; then
+        SRC_SPEC="$(cd "$(dirname "$SOURCE")" && pwd)/$(basename "$SOURCE")"
+      else
+        die 2 arguments "--source '$SOURCE' is neither an existing path nor an https:// URL"
+      fi
+      SRC_DESC="local $SRC_SPEC" ;;
+  esac
+}
+
+# ---- uninstall -------------------------------------------------------------------------------
+do_uninstall() {
+  say "Plan: uninstall the 'bili2nb' tool (removes the bili2nb and bili2notebooklm commands)."
+  say "      Your work directory, jobs database and Google login state are NOT touched."
+  if [ "$DRY" = 1 ]; then say "Dry run: nothing was changed."; exit 0; fi
+  if ! find_uv; then
+    say "uv is not installed, so there is no uv-managed bili2nb to remove. Nothing to do."
+  elif uv tool list 2>/dev/null | grep -q '^bili2nb '; then
+    uv tool uninstall bili2nb || die 13 uninstall "'uv tool uninstall bili2nb' failed; run it by hand to see why."
+    say "Removed bili2nb."
+  else
+    say "bili2nb is not installed as a uv tool. Nothing to do."
+  fi
+  cat <<'EOF'
+
+Left in place on purpose (delete by hand only if you want them gone):
+  - work directory + jobs database:   `bili2nb doctor` (before uninstalling) shows its path;
+                                       macOS: ~/Library/Application Support/Bili2NotebookLM,
+                                       Linux: ~/.local/share/Bili2NotebookLM (or $XDG_DATA_HOME)
+  - Google login state (cookies):     ~/.notebooklm     (revoke access in your Google account too)
+  - uv itself:                        `rm -f ~/.local/bin/uv ~/.local/bin/uvx` and `uv cache clean`
+  - ffmpeg / fonts:                   remove with your package manager
+  - the PATH lines `uv tool update-shell` added to your shell profile
+EOF
+  exit 0
+}
+
+# ---- plan ------------------------------------------------------------------------------------
+plan_and_detect() {
+  UV_NEEDED=0; FFMPEG_NEEDED=0; FONT_NEEDED=0; SYS_CMDS=""; PRIV_ERR=""
+  PM=""; PRIV=""; FF_DESC=""; FONT_DESC=""
+  if find_uv; then UV_DESC="found: $(command -v uv) ($(uv --version 2>/dev/null))"
+  else UV_NEEDED=1; UV_DESC="will download and run the official installer $UV_INSTALLER_URL"; fi
+
+  if have ffmpeg && have ffprobe; then FF_DESC="found: $(command -v ffmpeg)"
+  else FFMPEG_NEEDED=1; fi
+  if [ "$OS" = linux ]; then
+    if font_present; then FONT_DESC="found"; else FONT_NEEDED=1; fi
+  fi
+
+  if [ "$NO_SYS" = 1 ]; then
+    if [ "$FFMPEG_NEEDED" = 1 ]; then
+      FF_DESC="MISSING, skipped (--no-system-packages): install ffmpeg yourself"
+      EXTRA_STEPS="$EXTRA_STEPS
+  - install ffmpeg (with ffprobe) yourself (macOS: brew install ffmpeg; Debian/Ubuntu: apt install ffmpeg)"
+    fi
+    if [ "$FONT_NEEDED" = 1 ]; then
+      FONT_DESC="MISSING, skipped (--no-system-packages)"
+      EXTRA_STEPS="$EXTRA_STEPS
+  - install a CJK TrueType font (e.g. fonts-wqy-microhei) so PDF covers can embed Chinese"
+    fi
+    [ -n "$FF_DESC" ] || FF_DESC="ok"
+    [ -n "$FONT_DESC" ] || FONT_DESC="ok"
+    FFMPEG_NEEDED=0; FONT_NEEDED=0
+    return 0
+  fi
+
+  if [ "$FFMPEG_NEEDED" = 1 ] || [ "$FONT_NEEDED" = 1 ]; then
+    if [ "$OS" = macos ]; then
+      BREW=""
+      for b in "$(command -v brew 2>/dev/null || true)" /opt/homebrew/bin/brew /usr/local/bin/brew; do
+        if [ -n "$b" ] && [ -x "$b" ]; then BREW=$b; break; fi
+      done
+      if [ -n "$BREW" ]; then
+        SYS_CMDS="$BREW install ffmpeg"
+        FF_DESC="MISSING: will run \`$SYS_CMDS\` (no sudo needed)"
+      else
+        FFMPEG_NEEDED=0
+        FF_DESC="MISSING and Homebrew was not found: install Homebrew (https://brew.sh) then \`brew install ffmpeg\`"
+        EXTRA_STEPS="$EXTRA_STEPS
+  - install ffmpeg: install Homebrew from https://brew.sh, then run: brew install ffmpeg"
+      fi
+    else
+      if PM=$(pkg_manager); then
+        if PRIV=$(priv_prefix); then
+          linux_cmds
+          [ "$FFMPEG_NEEDED" = 1 ] && FF_DESC="MISSING: will install via $PM${PRIV:+ (needs sudo)}"
+          [ "$FONT_NEEDED" = 1 ] && FONT_DESC="MISSING: will try to install a CJK font via $PM"
+        else
+          FFMPEG_NEEDED=0; FONT_NEEDED=0
+          FF_DESC="MISSING; cannot elevate (not root and no sudo available)"
+          PRIV_ERR="ffmpeg/a CJK font must be installed with $PM, which needs root, and sudo is not available.
+Ask an administrator, or run this installer as root, or pass --no-system-packages to skip these
+packages (then install ffmpeg + a CJK font such as wqy-microhei yourself). Nothing was changed."
+          EXTRA_STEPS="$EXTRA_STEPS
+  - as root install: ffmpeg (and a CJK font such as wqy-microhei) with $PM"
+        fi
+      else
+        FFMPEG_NEEDED=0; FONT_NEEDED=0
+        FF_DESC="MISSING and no supported package manager (apt/dnf/yum/pacman/zypper) was found"
+        EXTRA_STEPS="$EXTRA_STEPS
+  - install ffmpeg (with ffprobe) manually, e.g. a static build from https://johnvansickle.com/ffmpeg/
+  - install a CJK TrueType font such as WenQuanYi Micro Hei (wqy-microhei.ttc) so PDF covers embed Chinese"
+      fi
+    fi
+  fi
+  [ -n "$FF_DESC" ] || FF_DESC="ok"
+  [ -n "$FONT_DESC" ] || FONT_DESC="ok"
+}
+
+# Fill SYS_CMDS (newline separated shell commands) for the detected Linux package manager.
+linux_cmds() {
+  SYS_CMDS=""
+  case "$PM" in
+    apt-get)
+      pk=""; [ "$FFMPEG_NEEDED" = 1 ] && pk="ffmpeg"; [ "$FONT_NEEDED" = 1 ] && pk="$pk fonts-wqy-microhei"
+      SYS_CMDS="${PRIV}apt-get update
+${PRIV}apt-get install -y $pk" ;;
+    dnf|yum)
+      # Fedora: ffmpeg-free (full ffmpeg needs RPM Fusion). RHEL-likes need EPEL/RPM Fusion; failures are non-fatal.
+      pk=""; [ "$FFMPEG_NEEDED" = 1 ] && pk="ffmpeg-free"; [ "$FONT_NEEDED" = 1 ] && pk="$pk wqy-microhei-fonts"
+      SYS_CMDS="${PRIV}$PM install -y $pk" ;;
+    pacman)
+      pk=""; [ "$FFMPEG_NEEDED" = 1 ] && pk="ffmpeg"; [ "$FONT_NEEDED" = 1 ] && pk="$pk wqy-microhei"
+      SYS_CMDS="${PRIV}pacman -S --needed --noconfirm $pk" ;;
+    zypper)
+      pk=""; [ "$FFMPEG_NEEDED" = 1 ] && pk="ffmpeg"; [ "$FONT_NEEDED" = 1 ] && pk="$pk wqy-microhei-fonts"
+      SYS_CMDS="${PRIV}zypper --non-interactive install $pk" ;;
+  esac
+}
+
+print_plan() {
+  say "Bili2NotebookLM installer"
+  say "  platform : $PRETTY ($OS $ARCH)"
+  say "  source   : $SRC_DESC"
+  say "  python   : $PYVER (downloaded and managed by uv if needed; your system Python is not used)"
+  say ""
+  say "Plan:"
+  say "  1. uv        : $UV_DESC"
+  say "  2. ffmpeg    : $FF_DESC"
+  if [ "$OS" = linux ]; then say "  3. CJK font  : $FONT_DESC"; fi
+  say "  4. bili2nb   : uv tool install --force --python $PYVER --overrides <temp file> '$SRC_SPEC'"
+  say "                 (isolated environment; gives the commands bili2nb and bili2notebooklm)"
+  say "  5. PATH      : if the uv tool bin dir is not on PATH, run \`uv tool update-shell\`"
+  say "                 (appends a PATH line to your shell startup file, e.g. ~/.zshenv, ~/.bashrc or ~/.profile)"
+  say "  6. check     : run \`bili2nb doctor\`; you then run \`bili2nb setup\` yourself (Google login)"
+  if [ -n "$SYS_CMDS" ]; then
+    say ""
+    say "System package commands that will run (step 2/3):"
+    printf '%s\n' "$SYS_CMDS" | sed 's/^/    /'
+  fi
+  say ""
+}
+
+confirm_system_changes() {
+  [ -n "$SYS_CMDS" ] || return 0
+  [ "$YES" = 1 ] && return 0
+  if { : </dev/tty; } 2>/dev/null; then
+    printf 'Run the system package commands above? [y/N] ' >/dev/tty
+    ans=""
+    read -r ans </dev/tty || ans=""
+    case "$ans" in
+      y|Y|yes|YES) return 0 ;;
+      *) say "Declined. Nothing was changed."
+         say "Re-run with --no-system-packages to install bili2nb without ffmpeg/fonts, or install them yourself."
+         exit 1 ;;
+    esac
+  fi
+  die 3 confirmation "this needs to install system packages but there is no terminal to ask on.
+Re-run with --yes to allow it, or with --no-system-packages to skip ffmpeg/fonts
+(then install ffmpeg yourself). Nothing was changed."
+}
+
+# ---- execution -------------------------------------------------------------------------------
+install_system_packages() {
+  [ -n "$SYS_CMDS" ] || return 0
+  say "==> Installing system packages"
+  if [ "$OS" = macos ]; then
+    # shellcheck disable=SC2086
+    $SYS_CMDS || { warn "'$SYS_CMDS' failed. Install ffmpeg manually: brew install ffmpeg"
+                   EXTRA_STEPS="$EXTRA_STEPS
+  - install ffmpeg: brew install ffmpeg"; }
+    return 0
+  fi
+  printf '%s\n' "$SYS_CMDS" | while IFS= read -r line; do
+    say "    \$ $line"
+    case "$line" in
+      *"apt-get update"*) # a flaky third-party repo must not block the install step
+        # shellcheck disable=SC2086
+        $line || printf 'WARNING: apt-get update failed; continuing\n' >&2
+        continue ;;
+    esac
+    # shellcheck disable=SC2086
+    $line || exit 7
+  done || {
+    warn "the system package command failed (see output above)."
+    EXTRA_STEPS="$EXTRA_STEPS
+  - install ffmpeg (with ffprobe) and a CJK font (wqy-microhei) with your package manager ($PM)
+    (on Fedora/RHEL the full ffmpeg may come from RPM Fusion/EPEL; on openSUSE from Packman)"
+  }
+}
+
+install_uv() {
+  [ "$UV_NEEDED" = 1 ] || return 0
+  say "==> Installing uv (official installer: $UV_INSTALLER_URL)"
+  TMPDIR_B2N=${TMPDIR_B2N:-$(mktemp -d)}
+  fetch "$UV_INSTALLER_URL" "$TMPDIR_B2N/uv-install.sh" || die 12 uv \
+    "could not download the uv installer from $UV_INSTALLER_URL.
+Check your internet/proxy settings, or install uv by hand (https://docs.astral.sh/uv/) and re-run."
+  # The uv installer would edit shell profiles itself; we do that in one place (step 5) instead.
+  UV_NO_MODIFY_PATH=1 sh "$TMPDIR_B2N/uv-install.sh" || die 13 uv \
+    "the uv installer failed (output above). Install uv by hand (https://docs.astral.sh/uv/) and re-run."
+  find_uv || die 13 uv "uv was installed but could not be found on PATH. Open a new terminal and re-run this installer."
+}
+
+install_tool() {
+  say "==> Installing bili2nb with uv"
+  TMPDIR_B2N=${TMPDIR_B2N:-$(mktemp -d)}
+  printf '%s\n' "$OVERRIDES_LINE" > "$TMPDIR_B2N/overrides.txt"
+  if uv tool list 2>/dev/null | grep -q '^bili2nb '; then
+    say "    existing installation found: $(uv tool list 2>/dev/null | grep '^bili2nb ') -> upgrading/reinstalling"
+  fi
+  uv tool install --force --refresh --python "$PYVER" --overrides "$TMPDIR_B2N/overrides.txt" "$SRC_SPEC" || die 13 install \
+    "'uv tool install' failed (output above).
+Likely causes: no network / proxy blocking github.com, pypi.org or the Python download; a dependency without a
+wheel for this platform; a wrong --ref/--source. Manual route: git clone the repo and run
+  uv tool install . --overrides overrides.txt"
+}
+
+ensure_path() {
+  BIN_DIR=$(uv tool dir --bin 2>/dev/null) || die 13 path "could not ask uv for its tool bin directory."
+  case ":$PATH:" in
+    *":$BIN_DIR:"*) PATH_OK=1 ;;
+    *)
+      PATH_OK=0
+      say "==> $BIN_DIR is not on your PATH; running \`uv tool update-shell\` (edits your shell profile)"
+      uv tool update-shell || warn "'uv tool update-shell' failed. Add $BIN_DIR to your PATH manually."
+      PATH="$BIN_DIR:$PATH"; export PATH ;;
+  esac
+  have bili2nb || die 13 path "bili2nb was installed but is not found in $BIN_DIR."
+}
+
+# ---- main ------------------------------------------------------------------------------------
+detect_platform
+if [ "$UNINSTALL" = 1 ]; then do_uninstall; fi
+resolve_source
+plan_and_detect
+print_plan
+if [ "$DRY" = 1 ]; then
+  if [ -n "$PRIV_ERR" ]; then say "Note: a real run would stop here: $PRIV_ERR"; fi
+  say "Dry run: nothing was changed."; exit 0
+fi
+if [ -n "$PRIV_ERR" ]; then die 11 permission "$PRIV_ERR"; fi
+confirm_system_changes
+
+install_system_packages
+install_uv
+install_tool
+ensure_path
+
+say ""
+say "==> Checking the installation: bili2nb doctor"
+DOCTOR_RC=0
+bili2nb doctor || DOCTOR_RC=$?
+
+say ""
+if [ "$DOCTOR_RC" = 0 ]; then say "Installed. $(uv tool list 2>/dev/null | grep '^bili2nb ' || true)"; fi
+say "Next step (you do this yourself; the installer never logs in for you):"
+say "    bili2nb setup"
+if [ "$PATH_OK" = 0 ]; then
+  say ""
+  say "PATH was updated in your shell profile. Open a NEW terminal window before running bili2nb."
+fi
+if [ -n "$EXTRA_STEPS" ]; then
+  say ""
+  say "Still to do by hand:$EXTRA_STEPS"
+fi
+if [ "$DOCTOR_RC" != 0 ]; then
+  say ""
+  warn "bili2nb is installed, but 'bili2nb doctor' reported problems (see the [FAIL] lines above)."
+  exit 14
+fi
+say "Uninstall later with:  sh install.sh --uninstall   (or: uv tool uninstall bili2nb)"
+exit 0
