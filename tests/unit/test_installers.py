@@ -196,14 +196,16 @@ def test_linux_without_root_or_sudo_exits_11_before_changing_anything(sbx):
     assert sbx.calls() == ""
 
 
-def test_non_interactive_without_yes_exits_3_and_changes_nothing(sbx):
+@pytest.mark.parametrize("flags", [[], ["--no-system-packages"]])
+def test_non_interactive_without_yes_exits_3_and_changes_nothing(sbx, flags):
+    # the WHOLE plan needs approval, not only the sudo part
     sbx.uname("Linux", "x86_64")
     sbx.recorder("apt-get")
     sbx.recorder("sudo")
     sbx.fake_uv()
-    r = sbx.run("--source", str(ROOT))
+    r = sbx.run(*flags, "--source", str(ROOT))
     assert r.returncode == 3, _out(r)
-    assert "--yes" in r.stderr and "--no-system-packages" in r.stderr
+    assert "--yes" in r.stderr and "Nothing was changed" in r.stderr
     assert sbx.calls() == ""
 
 
@@ -266,7 +268,7 @@ def test_install_failure_gives_exit_13(sbx):
 
 def test_no_system_packages_never_calls_the_package_manager(sbx):
     _full_run_sandbox(sbx)
-    r = sbx.run("--no-system-packages")  # no --yes needed: nothing needs confirming
+    r = sbx.run("--yes", "--no-system-packages")
     assert r.returncode == 0, _out(r)
     assert "apt-get" not in sbx.calls() and "sudo" not in sbx.calls()
     assert "install ffmpeg" in r.stdout  # told to do it by hand
@@ -306,9 +308,49 @@ printf 'mkdir -p "$HOME/.local/bin"\\ncp "{fake_uv_dir}/uv" "$HOME/.local/bin/uv
 def test_uv_download_failure_gives_exit_12(sbx):
     sbx.uname("Linux", "x86_64")
     sbx.recorder("curl", rc=7)
-    r = sbx.run("--no-system-packages", "--source", str(ROOT))
+    r = sbx.run("--yes", "--no-system-packages", "--source", str(ROOT))
     assert r.returncode == 12, _out(r)
     assert "ERROR [uv]" in r.stderr
+
+
+def test_failure_reports_what_was_already_changed_and_how_to_roll_back(sbx):
+    _full_run_sandbox(sbx, install_rc=1)
+    r = sbx.run("--yes")
+    assert r.returncode == 13
+    assert "already changed" in r.stderr and "system packages installed with apt-get" in r.stderr
+    assert "--uninstall" in r.stderr
+
+
+def test_plan_states_that_only_user_level_locations_change(sbx):
+    sbx.uname("Linux", "x86_64")
+    r = sbx.run("--dry-run", "--no-system-packages", "--source", str(ROOT))
+    assert "Only user-level locations are modified" in r.stdout
+    assert "Google login state are never touched" in r.stdout
+
+
+@pytest.mark.parametrize(
+    ("url", "ok"),
+    [
+        ("http://192.168.1.20:8000/src.tar.gz", True),
+        ("http://10.0.0.5:8000/src.tar.gz", True),
+        ("http://172.20.1.1:8000/src.tar.gz", True),
+        ("http://macbook.local:8000/src.tar.gz", True),
+        ("http://localhost:8000/src.tar.gz", True),
+        ("http://8.8.8.8/src.tar.gz", False),
+        ("http://example.com/src.tar.gz", False),
+        ("http://172.32.0.1/src.tar.gz", False),
+    ],
+)
+def test_insecure_source_is_off_by_default_and_limited_to_private_hosts(sbx, url, ok):
+    sbx.uname("Linux", "x86_64")
+    off = sbx.run("--dry-run", "--no-system-packages", "--source", url)
+    assert off.returncode == 2 and "--insecure-source" in off.stderr
+    on = sbx.run("--dry-run", "--no-system-packages", "--insecure-source", "--source", url)
+    if ok:
+        assert on.returncode == 0, _out(on)
+        assert "INSECURE" in on.stdout
+    else:
+        assert on.returncode == 2 and "private/LAN" in on.stderr
 
 
 def test_custom_uv_installer_url_must_be_https(sbx):
@@ -400,7 +442,10 @@ def test_install_sh_safety_properties():
         if "curl --proto" in m.group(0):
             assert "--tlsv1.2" in m.group(0)
     assert "wget --https-only" in code
-    assert "http://" not in code.replace("http://*|ftp://*|file://*", "")
+    allowed = ("http://*)", "INSECURE", "SOURCE#http://", "--insecure-source", "ftp://*|file://*")
+    for ln in code.splitlines():
+        if "http://" in ln:
+            assert any(a in ln for a in allowed), f"unexpected plain-http reference: {ln}"
     # never runs login or reads credentials
     assert not re.search(r"^\s*bili2nb\s+(setup|auth)", code, re.MULTILINE)
 
@@ -458,3 +503,98 @@ def test_install_ps1_refuses_non_windows():
     r = subprocess.run([PWSH, "-NoProfile", "-File", str(INSTALL_PS1), "-DryRun"],
                        capture_output=True, text=True, timeout=60, check=False)
     assert r.returncode == 10 and "install.sh" in r.stderr
+
+
+def test_install_ps1_is_ascii_only():
+    # Windows PowerShell 5.1 reads a BOM-less file as ANSI, so any non-ASCII byte would corrupt it.
+    raw = INSTALL_PS1.read_bytes()
+    bad = [i for i, b in enumerate(raw) if b > 127]
+    assert not bad, f"non-ASCII bytes in install.ps1 at offsets {bad[:5]}"
+
+
+def test_install_ps1_insecure_source_is_off_by_default_and_restricted():
+    text = INSTALL_PS1.read_text(encoding="utf-8")
+    assert "[switch]$InsecureSource" in text
+    assert "BILI2NB_INSECURE_SOURCE" in text
+    # http:// is only reachable through the flag, then the private-host check
+    block = text.split("elseif ($source -match '^http://')", 1)[1].split("elseif ($source -match '^(ftp|file)://')", 1)[0]
+    assert "if (-not $insecure)" in block and "Test-PrivateHost" in block
+    assert "Proceed with the plan above?" in text, "the whole plan must be confirmed"
+
+
+def test_install_ps1_has_5_1_compatible_syntax_only():
+    code = INSTALL_PS1.read_text(encoding="utf-8")
+    code = re.sub(r"(?s)<#.*?#>", "", code)
+    assert not re.search(r"\?\?=|\s\?\?\s|\)\s*\?\s|^\s*class\s", code, re.MULTILINE), "PS 7-only syntax"
+    assert "ForEach-Object -Parallel" not in code
+
+
+# --------------------------------------------------------------------------- local test kit server
+SERVE = ROOT / "scripts" / "serve_installer_test.sh"
+
+
+def _head_has(*files: str) -> bool:
+    if shutil.which("git") is None:
+        return False
+    return all(
+        subprocess.run(["git", "cat-file", "-e", f"HEAD:{f}"], cwd=ROOT, capture_output=True, check=False)
+        .returncode == 0
+        for f in files
+    )
+
+
+@posix_only
+def test_serve_script_syntax_and_args():
+    assert subprocess.run([SH, "-n", str(SERVE)], capture_output=True, check=False).returncode == 0
+    r = subprocess.run([SH, str(SERVE), "--bogus"], capture_output=True, text=True, check=False)
+    assert r.returncode == 2
+    r = subprocess.run([SH, str(SERVE), "--port", "x1"], capture_output=True, text=True, check=False)
+    assert r.returncode == 2
+
+
+@posix_only
+@pytest.mark.skipif(not _head_has("install.ps1", "install.sh", "pyproject.toml", "overrides.txt"),
+                    reason="installers are not committed to HEAD yet")
+def test_serve_script_dry_run_builds_kit_and_prints_commands_without_serving():
+    r = subprocess.run([SH, str(SERVE), "--dry-run", "--host", "192.168.1.50", "--port", "8123"],
+                       capture_output=True, text=True, timeout=60, check=False, stdin=subprocess.DEVNULL)
+    assert r.returncode == 0, r.stdout + r.stderr
+    out = r.stdout
+    assert "http://192.168.1.50:8123/src.zip" in out
+    assert "BILI2NB_INSECURE_SOURCE='1'" in out and "irm http://192.168.1.50:8123/install.ps1 | iex" in out
+    assert "-InsecureSource" in out and "--insecure-source" in out
+    assert "server not started" in out
+
+
+@posix_only
+def test_serve_script_refuses_public_addresses():
+    r = subprocess.run([SH, str(SERVE), "--dry-run", "--host", "8.8.8.8"],
+                       capture_output=True, text=True, check=False)
+    assert r.returncode == 1 and "non-private" in r.stderr
+
+
+@pytest.mark.skipif(PWSH is None or sys.platform == "win32", reason="needs pwsh on a non-Windows host")
+@pytest.mark.parametrize(
+    ("arch", "args", "rc", "needle"),
+    [
+        ("AMD64", ["-DryRun"], 0, "(x64)"),
+        ("ARM64", ["-DryRun"], 10, "win_arm64"),
+        ("ARM64", ["-DryRun", "-AllowX64Emulation"], 0, "cpython-3.12-windows-x86_64"),
+        ("x86", ["-DryRun"], 10, "unsupported CPU architecture"),
+        ("AMD64", ["-DryRun", "-Source", "http://192.168.1.5:8000/src.zip"], 2, "-InsecureSource"),
+        ("AMD64", ["-DryRun", "-InsecureSource", "-Source", "http://192.168.1.5:8000/src.zip"], 0, "INSECURE"),
+        ("AMD64", ["-DryRun", "-InsecureSource", "-Source", "http://8.8.8.8/src.zip"], 2, "private/LAN"),
+        ("AMD64", ["-DryRun", "-Ref", "bad;ref"], 2, "invalid -Ref"),
+        ("AMD64", [], 3, "-Yes"),  # no terminal and no -Yes: refuses before changing anything
+    ],
+)
+def test_install_ps1_logic_under_pwsh_with_platform_check_disabled(tmp_path, arch, args, rc, needle):
+    # Test-only copy: the "not Windows" guard is removed so the Windows logic can run on a Mac/Linux pwsh.
+    patched = tmp_path / "install-patched.ps1"
+    patched.write_text(INSTALL_PS1.read_text(encoding="utf-8").replace("-and -not $IsWindows", "-and $false"),
+                       encoding="utf-8")
+    env = {**os.environ, "BILI2NB_FAKE_ARCH": arch, "POWERSHELL_TELEMETRY_OPTOUT": "1"}
+    r = subprocess.run([PWSH, "-NoProfile", "-File", str(patched), *args, *(["-Source", str(ROOT)] if "-Source" not in args else [])],
+                       capture_output=True, text=True, timeout=120, check=False, env=env, stdin=subprocess.DEVNULL)
+    assert r.returncode == rc, r.stdout + r.stderr
+    assert needle in r.stdout + r.stderr

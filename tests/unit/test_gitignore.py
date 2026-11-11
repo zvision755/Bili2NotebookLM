@@ -34,7 +34,8 @@ MUST_TRACK = [  # things that must NOT be swallowed by an over-broad pattern
     "README.md", "LICENSE", "SECURITY.md", "pyproject.toml", "uv.lock", "overrides.txt",
     "src/bili2nb/cli.py", "src/bili2nb/jobs/db.py", "tests/unit/test_ux.py",
     ".github/workflows/ci.yml", "docs/TEST_REPORT.md", "scripts/probe_curl_post_retry.py",
-    "install.sh", "install.ps1", ".github/workflows/installers.yml", "docs/INSTALLER.md",
+    "install.sh", "install.ps1", "scripts/serve_installer_test.sh", "docs/INSTALLER.md",
+    "docs/INSTALLER_TEST_WINDOWS.md", "docs/INSTALLER_TEST_MACOS.md",
     "tests/unit/test_installers.py",
 ]
 

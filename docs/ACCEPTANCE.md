@@ -155,20 +155,19 @@
 
 ## Gate 7 — 一键安装脚本（`install.sh` / `install.ps1`，本地分支 `feat/installers`，未推送）
 
-设计、支持矩阵与证据见 [INSTALLER.md](INSTALLER.md)。**依赖解析核对 ≠ 真实安装验证**，后者只有真正跑过才能写 PASS。
+设计、支持矩阵与证据见 [INSTALLER.md](INSTALLER.md)。本关**不使用 CI**。**依赖解析核对 ≠ 真实安装验证**，后者只有真正跑过才能写 PASS。
 
 离线 / 本机已完成：
-1. **PASS**（`tests/unit/test_installers.py`）：架构识别、不支持平台提示与退出码（10）、各包管理器 `--dry-run` 计划、参数解析（2）、无 sudo（11）、无终端未给 `--yes`（3）、网络失败（12）、安装失败（13）、doctor 失败（14）、完整流程、幂等重跑、卸载；脚本含 `set -eu`、只走 https、不运行 `bili2nb setup`、内置 overrides 与 `overrides.txt` 一致。
+1. **PASS**（`tests/unit/test_installers.py`）：整份计划需确认（无终端必须 `--yes`）、`--insecure-source` 默认关闭且只接受私有地址、失败时列出已改动项、架构识别、不支持平台提示与退出码（10）、各包管理器 `--dry-run` 计划、参数解析（2）、无 sudo（11）、无终端未给 `--yes`（3）、网络失败（12）、安装失败（13）、doctor 失败（14）、完整流程、幂等重跑、卸载；脚本含 `set -eu`、只走 https、不运行 `bili2nb setup`、内置 overrides 与 `overrides.txt` 一致。
 2. **PASS**（依赖解析核对，uv 0.13.7，2026-11-12）：macOS arm64/x86_64、Linux x86_64/aarch64、Windows x64 × Python 3.11/3.12/3.13 全部可解析为预编译 wheel；**Windows arm64 不可解析**（`opencv-python-headless` 无 `win_arm64` wheel），脚本默认拒绝并说明。
 3. **PASS**（macOS arm64，隔离沙盒，真实安装）：首次安装 + `doctor` + 命令可用、幂等重跑、`--uninstall`；uv 缺失时下载官方安装器；默认 GitHub 归档来源可用；用户真实 `uv tool list` / `~/.local/bin` / shell 配置前后一致。
 4. 未能去掉 `overrides.txt`（实测同时装上两个 OpenCV 包），脚本内置同一行并由测试保证一致。
 
-BLOCKED（需要在 GitHub Actions 或真实机器上运行 `.github/workflows/installers.yml`，**工作流从未运行过**，且在 2026-11-21 前不会推送）：
-5. Linux x86_64 真实安装（`ubuntu-latest`，含 apt 装 ffmpeg/字体）。
-6. Linux aarch64 真实安装（`ubuntu-24.04-arm`）。
-7. macOS x86_64 真实安装（`macos-15-intel`；本机 Rosetta 不可用，未验证）。
-8. Windows x64 真实安装（`windows-latest`，含 winget 装 ffmpeg；`install.ps1` 从未被解释器执行过）。
-9. Windows arm64：默认拒绝的退出码 10，以及 `-AllowX64Emulation` 实验路径（`windows-11-arm`）。
-10. dnf / pacman / zypper 的包名与命令在对应发行版上的真实验证；`curl | sh` 与 `irm | iex` 的一行形式（需要代码发布后的 raw 链接）。
+BLOCKED（不使用 CI；需要用户在真实机器上跑，清单见 [INSTALLER_TEST_WINDOWS.md](INSTALLER_TEST_WINDOWS.md) / [INSTALLER_TEST_MACOS.md](INSTALLER_TEST_MACOS.md)；2026-11-21 前不推送 GitHub）：
+5. macOS arm64：用户在真实环境首次运行 `install.sh --source <本地检出>`（我只做过沙盒安装和 `--dry-run`）；macOS x86_64（Rosetta 不可用）未验证。
+6. **Windows x64**：`install.ps1` 从未被 PowerShell 执行过；用户用 `scripts/serve_installer_test.sh`（局域网 http + `-InsecureSource`，默认关闭、仅限私有地址）在真实 Windows 上测，13 个待验证项与风险点见 INSTALLER.md「需要用户在 Windows 上验证的项目」。
+7. Windows arm64：默认拒绝（退出码 10）与 `-AllowX64Emulation` 实验路径，均未验证。
+8. **Linux x86_64 / aarch64：脚本已写完（apt/dnf/pacman/zypper、字体、`--dry-run`），只做了 `--dry-run` 与离线单元测试，未真实验证**（用户日后在 VPS / Arch 虚拟机上测）；dnf/pacman/zypper 的包名与命令未在对应发行版上跑过。
+9. `curl | sh` 与 `irm | iex` 的 GitHub 一行形式（需要代码发布后的 raw 链接）。
 
-一票否决：把"依赖能解析"说成"安装成功"、脚本自动运行 `bili2nb setup` 或触碰 Google 凭证、在未确认时执行 sudo/系统包安装、遇到不支持平台硬装。
+一票否决：把"依赖能解析"说成"安装成功"、脚本自动运行 `bili2nb setup` 或触碰 Google 凭证、在未确认时执行 sudo/系统包安装、遇到不支持平台硬装、`-InsecureSource` 默认开启或接受公网地址。

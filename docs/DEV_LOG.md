@@ -119,4 +119,5 @@
 - 可行性核对：`uv pip compile --python-platform … --only-binary :all:`，5 个平台 × py3.11–3.13 可解析；Windows arm64 因 `opencv-python-headless` 无 win_arm64 wheel 不可解析，脚本默认拒绝，另给实验性 `-AllowX64Emulation`（未验证）。
 - `overrides.txt` 仍然需要（实测不带它会同时装上 `opencv-python` 与 `-headless`）；脚本内置同一行，测试保证一致。
 - 顺带：Linux PDF 中文字体候选路径新增 Fedora/Arch/openSUSE 的 `wqy-microhei.ttc`（`pdf.py`），让非 Debian 发行版装字体后 `doctor` 的 pdf-font 检查能通过。
-- 测试：`tests/unit/test_installers.py`（PATH 垫片沙盒，离线）；macOS arm64 隔离沙盒真实安装/重跑/卸载通过；Rosetta 不可用，x86_64 未验证；本机无 `shellcheck`/`pwsh`，对应检查跳过。`.github/workflows/installers.yml` 已写但**从未运行**。
+- 测试：`tests/unit/test_installers.py`（PATH 垫片沙盒，离线）；macOS arm64 隔离沙盒真实安装/重跑/卸载通过；Rosetta 不可用，x86_64 未验证；本机无 `shellcheck`/`pwsh`，对应检查跳过。
+- 范围调整（监工转述用户要求）：**不要 CI**，已删除 `installers.yml`；改为"保守 + 本地测试包"：计划整份需确认（无终端必须 `--yes`），失败时列出已改动项与回滚办法；新增默认关闭、只允许私有地址的 `--insecure-source` / `-InsecureSource`；新增 `scripts/serve_installer_test.sh`（`git archive` HEAD + 局域网 http 服务）与 `docs/INSTALLER_TEST_WINDOWS.md` / `INSTALLER_TEST_MACOS.md`；`install.ps1` 针对 PowerShell 5.1/7、winget 缺失、ffmpeg 装完后 PATH、UTF-8 输出做了加固（均未真实运行）。Linux 只写不测。

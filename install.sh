@@ -19,6 +19,7 @@
 # It never logs in to Google, never reads credentials and sends no telemetry.
 # Options: --yes --dry-run --no-system-packages --ref REF --source PATH_OR_URL --python VER
 #          --uninstall --help          (see `sh install.sh --help`)
+#          --insecure-source (off by default; local LAN testing of an http:// --source only)
 # Exit codes: 0 ok | 1 declined/aborted | 2 bad usage | 3 not interactive and --yes is missing
 #             10 unsupported platform | 11 permission (sudo) | 12 network | 13 install failed
 #             14 installed, but `bili2nb doctor` reports problems
@@ -34,6 +35,8 @@ YES=0
 DRY=0
 NO_SYS=0
 UNINSTALL=0
+INSECURE=0
+CHANGED=""      # what this run already changed (printed if a later step fails)
 
 # Same single line as overrides.txt (a unit test keeps them identical). scenedetect hard-requires
 # opencv-python, which would collide with opencv-python-headless (both own the cv2/ directory).
@@ -55,8 +58,14 @@ warn() { WARNINGS=$((WARNINGS + 1)); printf 'WARNING: %s\n' "$*" >&2; }
 die() { # die CODE STEP MESSAGE...
   code=$1; step=$2; shift 2
   printf '\nERROR [%s]: %s\n' "$step" "$*" >&2
+  if [ -n "$CHANGED" ]; then
+    printf '\nThis run had already changed (nothing else was touched):%s\n' "$CHANGED" >&2
+    printf 'To roll back: `sh install.sh --uninstall` removes bili2nb; undo the other items by hand if you wish.\n' >&2
+  fi
   exit "$code"
 }
+changed() { CHANGED="$CHANGED
+  - $1"; }
 have() { command -v "$1" >/dev/null 2>&1; }
 
 cleanup() {
@@ -79,6 +88,8 @@ Usage: sh install.sh [options]
                           instead of GitHub (testing; env BILI2NB_SOURCE)
       --python VER        Python version uv should use (default: 3.12; env BILI2NB_PYTHON)
       --uninstall         remove the bili2nb command (keeps your work dir and Google login)
+      --insecure-source   LOCAL TESTING ONLY: allow an http:// --source on a private/LAN address.
+                          Real use always goes over https; this is off by default.
   -h, --help              show this help
 
 Environment: BILI2NB_UV_INSTALLER_URL overrides the uv installer URL (https only).
@@ -94,6 +105,7 @@ while [ $# -gt 0 ]; do
     --dry-run) DRY=1 ;;
     --no-system-packages) NO_SYS=1 ;;
     --uninstall) UNINSTALL=1 ;;
+    --insecure-source) INSECURE=1 ;;
     --ref) need_val "$1" $#; REF=$2; shift ;;
     --ref=*) REF=${1#--ref=} ;;
     --source) need_val "$1" $#; SOURCE=$2; shift ;;
@@ -196,7 +208,20 @@ resolve_source() {
   fi
   case "$SOURCE" in
     https://*) SRC_DESC="$SOURCE"; SRC_SPEC="bili2nb @ $SOURCE" ;;
-    http://*|ftp://*|file://*) die 2 arguments "--source URLs must use https:// (got '$SOURCE')" ;;
+    http://*)
+      if [ "$INSECURE" != 1 ]; then
+        die 2 arguments "--source URLs must use https:// (got '$SOURCE').
+For a LAN test server only, add --insecure-source (never use it for real installs)."
+      fi
+      host=${SOURCE#http://}; host=${host%%/*}; host=${host%%:*}
+      case "$host" in
+        localhost|127.*|10.*|192.168.*|169.254.*|172.1[6-9].*|172.2[0-9].*|172.3[0-1].*|*.local|*.lan) : ;;
+        *.*) die 2 arguments "--insecure-source only allows private/LAN hosts, not '$host'." ;;
+        *) : ;;
+      esac
+      SRC_SPEC="bili2nb @ $SOURCE"
+      SRC_DESC="$SOURCE   !! INSECURE http:// source (local testing only) !!" ;;
+    ftp://*|file://*) die 2 arguments "--source URLs must use https:// (got '$SOURCE')" ;;
     *)
       if [ -d "$SOURCE" ]; then
         SRC_SPEC=$(cd "$SOURCE" && pwd)
@@ -345,6 +370,10 @@ print_plan() {
   say "  5. PATH      : if the uv tool bin dir is not on PATH, run \`uv tool update-shell\`"
   say "                 (appends a PATH line to your shell startup file, e.g. ~/.zshenv, ~/.bashrc or ~/.profile)"
   say "  6. check     : run \`bili2nb doctor\`; you then run \`bili2nb setup\` yourself (Google login)"
+  say ""
+  say "Only user-level locations are modified (uv's tool dir, ~/.local/bin, maybe a shell startup file);"
+  say "sudo is used only for the system package step above. Your work directory, jobs database and"
+  say "Google login state are never touched."
   if [ -n "$SYS_CMDS" ]; then
     say ""
     say "System package commands that will run (step 2/3):"
@@ -353,23 +382,22 @@ print_plan() {
   say ""
 }
 
-confirm_system_changes() {
-  [ -n "$SYS_CMDS" ] || return 0
+confirm_plan() {
   [ "$YES" = 1 ] && return 0
   if { : </dev/tty; } 2>/dev/null; then
-    printf 'Run the system package commands above? [y/N] ' >/dev/tty
+    printf 'Proceed with the plan above? [y/N] ' >/dev/tty
     ans=""
     read -r ans </dev/tty || ans=""
     case "$ans" in
       y|Y|yes|YES) return 0 ;;
       *) say "Declined. Nothing was changed."
-         say "Re-run with --no-system-packages to install bili2nb without ffmpeg/fonts, or install them yourself."
+         say "(Add --no-system-packages to skip only the ffmpeg/font step, or --dry-run to just see the plan.)"
          exit 1 ;;
     esac
   fi
-  die 3 confirmation "this needs to install system packages but there is no terminal to ask on.
-Re-run with --yes to allow it, or with --no-system-packages to skip ffmpeg/fonts
-(then install ffmpeg yourself). Nothing was changed."
+  die 3 confirmation "there is no terminal to ask for confirmation on.
+Re-run with --yes to approve the plan above (add --no-system-packages to skip system packages),
+or --dry-run to only look at it. Nothing was changed."
 }
 
 # ---- execution -------------------------------------------------------------------------------
@@ -378,12 +406,16 @@ install_system_packages() {
   say "==> Installing system packages"
   if [ "$OS" = macos ]; then
     # shellcheck disable=SC2086
-    $SYS_CMDS || { warn "'$SYS_CMDS' failed. Install ffmpeg manually: brew install ffmpeg"
-                   EXTRA_STEPS="$EXTRA_STEPS
-  - install ffmpeg: brew install ffmpeg"; }
+    if $SYS_CMDS; then
+      changed "ffmpeg installed with Homebrew (remove: brew uninstall ffmpeg)"
+    else
+      warn "'$SYS_CMDS' failed. Install ffmpeg manually: brew install ffmpeg"
+      EXTRA_STEPS="$EXTRA_STEPS
+  - install ffmpeg: brew install ffmpeg"
+    fi
     return 0
   fi
-  printf '%s\n' "$SYS_CMDS" | while IFS= read -r line; do
+  if printf '%s\n' "$SYS_CMDS" | while IFS= read -r line; do
     say "    \$ $line"
     case "$line" in
       *"apt-get update"*) # a flaky third-party repo must not block the install step
@@ -393,12 +425,14 @@ install_system_packages() {
     esac
     # shellcheck disable=SC2086
     $line || exit 7
-  done || {
+  done; then
+    changed "system packages installed with $PM (ffmpeg and/or a CJK font; remove with $PM)"
+  else
     warn "the system package command failed (see output above)."
     EXTRA_STEPS="$EXTRA_STEPS
   - install ffmpeg (with ffprobe) and a CJK font (wqy-microhei) with your package manager ($PM)
     (on Fedora/RHEL the full ffmpeg may come from RPM Fusion/EPEL; on openSUSE from Packman)"
-  }
+  fi
 }
 
 install_uv() {
@@ -412,6 +446,7 @@ Check your internet/proxy settings, or install uv by hand (https://docs.astral.s
   UV_NO_MODIFY_PATH=1 sh "$TMPDIR_B2N/uv-install.sh" || die 13 uv \
     "the uv installer failed (output above). Install uv by hand (https://docs.astral.sh/uv/) and re-run."
   find_uv || die 13 uv "uv was installed but could not be found on PATH. Open a new terminal and re-run this installer."
+  changed "uv installed in $(dirname "$(command -v uv)") (remove: delete the uv and uvx files there)"
 }
 
 install_tool() {
@@ -426,6 +461,7 @@ install_tool() {
 Likely causes: no network / proxy blocking github.com, pypi.org or the Python download; a dependency without a
 wheel for this platform; a wrong --ref/--source. Manual route: git clone the repo and run
   uv tool install . --overrides overrides.txt"
+  changed "bili2nb installed with uv (remove: uv tool uninstall bili2nb)"
 }
 
 ensure_path() {
@@ -435,7 +471,11 @@ ensure_path() {
     *)
       PATH_OK=0
       say "==> $BIN_DIR is not on your PATH; running \`uv tool update-shell\` (edits your shell profile)"
-      uv tool update-shell || warn "'uv tool update-shell' failed. Add $BIN_DIR to your PATH manually."
+      if uv tool update-shell; then
+        changed "PATH line added to a shell startup file by \`uv tool update-shell\` (delete the '# uv' lines to undo)"
+      else
+        warn "'uv tool update-shell' failed. Add $BIN_DIR to your PATH manually."
+      fi
       PATH="$BIN_DIR:$PATH"; export PATH ;;
   esac
   have bili2nb || die 13 path "bili2nb was installed but is not found in $BIN_DIR."
@@ -452,7 +492,7 @@ if [ "$DRY" = 1 ]; then
   say "Dry run: nothing was changed."; exit 0
 fi
 if [ -n "$PRIV_ERR" ]; then die 11 permission "$PRIV_ERR"; fi
-confirm_system_changes
+confirm_plan
 
 install_system_packages
 install_uv

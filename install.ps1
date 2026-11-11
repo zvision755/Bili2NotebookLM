@@ -23,7 +23,11 @@
 
   Environment variables (useful with `irm | iex`): BILI2NB_REF, BILI2NB_SOURCE, BILI2NB_PYTHON,
   BILI2NB_YES=1, BILI2NB_DRY_RUN=1, BILI2NB_NO_SYSTEM_PACKAGES=1, BILI2NB_UNINSTALL=1,
-  BILI2NB_ALLOW_X64_EMULATION=1, BILI2NB_UV_INSTALLER_URL (https only).
+  BILI2NB_ALLOW_X64_EMULATION=1, BILI2NB_INSECURE_SOURCE=1, BILI2NB_UV_INSTALLER_URL (https only).
+
+  -InsecureSource is OFF by default and exists only for local testing: it lets -Source be an
+  http:// URL on a private/LAN address (e.g. a test server on your own network). Real installs
+  always go over https.
 
   Exit codes: 0 ok | 1 declined | 2 bad usage | 3 not interactive and -Yes is missing
               10 unsupported platform | 11 permission | 12 network | 13 install failed
@@ -37,6 +41,7 @@ param(
   [switch]$NoSystemPackages,
   [switch]$Uninstall,
   [switch]$AllowX64Emulation,
+  [switch]$InsecureSource,
   [string]$Ref,
   [string]$Source,
   [string]$Python
@@ -61,12 +66,33 @@ function Stop-Install([int]$Code, [string]$Step, [string]$Message) {
 
 function Say([string]$Text = '') { Write-Host $Text }
 $script:ExtraSteps = New-Object System.Collections.Generic.List[string]
+$script:Changed = New-Object System.Collections.Generic.List[string]   # what this run already changed
+
+function Test-PrivateHost([string]$HostName) {
+  # Only LAN/loopback hosts may be used with -InsecureSource.
+  if ($HostName -match '^(localhost|[^.]+|.*\.local|.*\.lan)$') { return $true }
+  $ip = $null
+  if ([Net.IPAddress]::TryParse($HostName, [ref]$ip) -and $ip.AddressFamily -eq 'InterNetwork') {
+    $b = $ip.GetAddressBytes()
+    return ($b[0] -eq 10 -or $b[0] -eq 127 -or ($b[0] -eq 192 -and $b[1] -eq 168) -or
+            ($b[0] -eq 169 -and $b[1] -eq 254) -or ($b[0] -eq 172 -and $b[1] -ge 16 -and $b[1] -le 31))
+  }
+  return $false
+}
 
 function Invoke-Native([scriptblock]$Block) {
   # Native tools write progress to stderr; keep that from becoming a terminating error in PS 5.1.
   $prev = $ErrorActionPreference
   $ErrorActionPreference = 'Continue'
   try { & $Block | Out-Host; return $LASTEXITCODE } finally { $ErrorActionPreference = $prev }
+}
+
+function Invoke-Capture([scriptblock]$Block) {
+  # Run a native command and return its stdout lines; stderr is dropped. Never throws on stderr
+  # output (Windows PowerShell 5.1 turns native stderr into errors under $ErrorActionPreference='Stop').
+  $prev = $ErrorActionPreference
+  $ErrorActionPreference = 'Continue'
+  try { return @(& $Block 2>$null) } finally { $ErrorActionPreference = $prev }
 }
 
 function Get-Download([string]$Url, [string]$OutFile) {
@@ -82,6 +108,23 @@ function Update-SessionPath {
   $machine = [Environment]::GetEnvironmentVariable('Path', 'Machine')
   $user = [Environment]::GetEnvironmentVariable('Path', 'User')
   $env:Path = (@($user, $machine, $env:Path) | Where-Object { $_ }) -join ';'
+}
+
+function Add-WingetPaths {
+  # winget "portable" packages (Gyan.FFmpeg) are exposed through %LOCALAPPDATA%\Microsoft\WinGet\Links,
+  # which only reaches PATH for NEW terminals. Make the current session see them too.
+  if (-not $env:LOCALAPPDATA) { return }
+  $links = Join-Path $env:LOCALAPPDATA 'Microsoft\WinGet\Links'
+  if ((Test-Path $links) -and -not (($env:Path -split ';') -contains $links)) { $env:Path = "$links;$env:Path" }
+  if (-not (Get-Command ffprobe -ErrorAction SilentlyContinue)) {
+    $pk = Join-Path $env:LOCALAPPDATA 'Microsoft\WinGet\Packages'
+    if (Test-Path $pk) {
+      $hit = Get-ChildItem -Path $pk -Filter 'Gyan.FFmpeg*' -Directory -ErrorAction SilentlyContinue |
+        ForEach-Object { Get-ChildItem -Path $_.FullName -Recurse -Filter 'ffprobe.exe' -ErrorAction SilentlyContinue } |
+        Select-Object -First 1
+      if ($hit) { $env:Path = "$($hit.DirectoryName);$env:Path" }
+    }
+  }
 }
 
 function Test-Command([string]$Name) { return [bool](Get-Command $Name -ErrorAction SilentlyContinue) }
@@ -110,6 +153,7 @@ function Invoke-Bili2nbInstall {
   $noSys = Test-Flag $NoSystemPackages 'BILI2NB_NO_SYSTEM_PACKAGES'
   $uninstall = Test-Flag $Uninstall 'BILI2NB_UNINSTALL'
   $emulate = Test-Flag $AllowX64Emulation 'BILI2NB_ALLOW_X64_EMULATION'
+  $insecure = Test-Flag $InsecureSource 'BILI2NB_INSECURE_SOURCE'
   $ref = if ($Ref) { $Ref } elseif ($env:BILI2NB_REF) { $env:BILI2NB_REF } else { 'main' }
   $source = if ($Source) { $Source } else { $env:BILI2NB_SOURCE }
   $pyVer = if ($Python) { $Python } elseif ($env:BILI2NB_PYTHON) { $env:BILI2NB_PYTHON } else { '3.12' }
@@ -124,6 +168,9 @@ function Invoke-Bili2nbInstall {
   # ---- platform ------------------------------------------------------------------------------
   if ($PSVersionTable.PSVersion.Major -ge 6 -and -not $IsWindows) {
     Stop-Install 10 'platform' "this is the Windows installer; on macOS/Linux use install.sh:`n  curl --proto '=https' --tlsv1.2 -fsSL https://raw.githubusercontent.com/$Repo/$ref/install.sh | sh"
+  }
+  if ([Environment]::OSVersion.Version.Major -lt 10) {
+    Stop-Install 10 'platform' 'Windows 10 (1809) or newer is required (uv, Python and winget need it).'
   }
   $arch = Get-OsArch
   $pythonRequest = $pyVer
@@ -156,7 +203,16 @@ It is slower, and has not been verified by the project maintainer on real ARM ha
     $srcSpec = "bili2nb @ https://github.com/$Repo/archive/$ref.zip"
   } elseif ($source -match '^https://') {
     $srcDesc = $source; $srcSpec = "bili2nb @ $source"
-  } elseif ($source -match '^(http|ftp|file)://') {
+  } elseif ($source -match '^http://') {
+    if (-not $insecure) {
+      Stop-Install 2 'arguments' "-Source URLs must use https:// (got '$source').`nFor a LAN test server only, add -InsecureSource (never use it for real installs)."
+    }
+    $srcHost = ''
+    try { $srcHost = ([Uri]$source).Host } catch { Stop-Install 2 'arguments' "invalid -Source URL '$source'" }
+    if (-not (Test-PrivateHost $srcHost)) { Stop-Install 2 'arguments' "-InsecureSource only allows private/LAN hosts, not '$srcHost'." }
+    $srcDesc = "$source   !! INSECURE http:// source (local testing only) !!"
+    $srcSpec = "bili2nb @ $source"
+  } elseif ($source -match '^(ftp|file)://') {
     Stop-Install 2 'arguments' "-Source URLs must use https:// (got '$source')"
   } elseif (Test-Path -LiteralPath $source) {
     $srcSpec = (Resolve-Path -LiteralPath $source).ProviderPath
@@ -173,7 +229,7 @@ It is slower, and has not been verified by the project maintainer on real ARM ha
     if (-not (Find-Uv)) {
       Say 'uv is not installed, so there is no uv-managed bili2nb to remove. Nothing to do.'
     } else {
-      $listing = (& uv tool list 2>$null) -join "`n"
+      $listing = (Invoke-Capture { uv tool list }) -join "`n"
       if ($listing -match '(?m)^bili2nb ') {
         $rc = Invoke-Native { uv tool uninstall bili2nb }
         if ($rc -ne 0) { Stop-Install 13 'uninstall' "'uv tool uninstall bili2nb' failed; run it by hand to see why." }
@@ -195,16 +251,20 @@ Left in place on purpose (delete by hand only if you want them gone):
 
   # ---- plan ----------------------------------------------------------------------------------
   $uvNeeded = $false
-  if (Find-Uv) { $uvDesc = "found: $((Get-Command uv).Source) ($(& uv --version))" }
+  if (Find-Uv) { $uvDesc = "found: $((Get-Command uv).Source) ($((Invoke-Capture { uv --version }) -join ' '))" }
   else { $uvNeeded = $true; $uvDesc = "will download and run the official installer $uvUrl" }
 
+  Update-SessionPath   # pick up PATH changes made by earlier installs (e.g. winget) in other windows
+  Add-WingetPaths
   $ffNeeded = $false
   if ((Test-Command 'ffmpeg') -and (Test-Command 'ffprobe')) { $ffDesc = "found: $((Get-Command ffmpeg).Source)" }
   elseif ($noSys) { $ffDesc = 'MISSING, skipped (-NoSystemPackages): install ffmpeg yourself'
     $script:ExtraSteps.Add('install ffmpeg (with ffprobe): winget install --id Gyan.FFmpeg -e') }
   elseif (Test-Command 'winget') { $ffNeeded = $true; $ffDesc = 'MISSING: will run `winget install --id Gyan.FFmpeg -e --accept-package-agreements --accept-source-agreements`' }
-  else { $ffDesc = 'MISSING and winget was not found: install "App Installer" from the Microsoft Store (or ffmpeg manually, https://www.gyan.dev/ffmpeg/builds/)'
-    $script:ExtraSteps.Add('install ffmpeg (with ffprobe) manually, then open a new terminal') }
+  else {
+    $ffDesc = 'MISSING and winget was not found (see "Still to do by hand" at the end)'
+    $script:ExtraSteps.Add('install ffmpeg (with ffprobe): get winget first (Windows 10 1809+/11: install "App Installer" from https://apps.microsoft.com/detail/9nblggh4nns1, or run: Add-AppxPackage -RegisterByFamilyName -MainPackage Microsoft.DesktopAppInstaller_8wekyb3d8bbwe), then: winget install --id Gyan.FFmpeg -e. Without winget (Windows Server 2022, LTSC, Sandbox) download a build from https://www.gyan.dev/ffmpeg/builds/ and add its bin folder to PATH. Then open a new terminal.')
+  }
 
   Say 'Bili2NotebookLM installer'
   Say "  platform : $osCaption ($archName)$archNote"
@@ -219,17 +279,21 @@ Left in place on purpose (delete by hand only if you want them gone):
   Say '  5. PATH      : if the uv tool bin dir is not on PATH, run `uv tool update-shell` (edits your user PATH)'
   Say '  6. check     : run `bili2nb doctor`; you then run `bili2nb setup` yourself (Google login)'
   Say ''
+  Say "Only user-level locations are modified (uv's tool dir, %USERPROFILE%\.local\bin, your user PATH);"
+  Say 'no administrator rights are needed by this script. Your work directory, jobs database and'
+  Say 'Google login state are never touched.'
+  Say ''
   if ($dry) { Say 'Dry run: nothing was changed.'; return 0 }
 
-  if ($ffNeeded -and -not $yes) {
+  if (-not $yes) {
     $interactive = [Environment]::UserInteractive -and -not [Console]::IsInputRedirected
     if (-not $interactive) {
-      Stop-Install 3 'confirmation' "this needs to install ffmpeg with winget but there is no terminal to ask on.`nRe-run with -Yes to allow it, or with -NoSystemPackages to skip it (then install ffmpeg yourself). Nothing was changed."
+      Stop-Install 3 'confirmation' "there is no terminal to ask for confirmation on.`nRe-run with -Yes to approve the plan above (add -NoSystemPackages to skip ffmpeg), or -DryRun to only look at it. Nothing was changed."
     }
-    $ans = Read-Host 'Install ffmpeg with winget as described above? [y/N]'
+    $ans = Read-Host 'Proceed with the plan above? [y/N]'
     if ($ans -notmatch '^(y|yes)$') {
       Say 'Declined. Nothing was changed.'
-      Say 'Re-run with -NoSystemPackages to install bili2nb without ffmpeg, or install ffmpeg yourself.'
+      Say '(Add -NoSystemPackages to skip only the ffmpeg step, or -DryRun to just see the plan.)'
       return 1
     }
   }
@@ -241,11 +305,14 @@ Left in place on purpose (delete by hand only if you want them gone):
     if ($ffNeeded) {
       Say '==> Installing ffmpeg with winget'
       $rc = Invoke-Native { winget install --id Gyan.FFmpeg -e --accept-package-agreements --accept-source-agreements }
-      if ($rc -ne 0) {
-        Write-Warning "winget exited with code $rc. Install ffmpeg manually (https://www.gyan.dev/ffmpeg/builds/)."
-        $script:ExtraSteps.Add('install ffmpeg (with ffprobe): winget install --id Gyan.FFmpeg -e')
-      }
       Update-SessionPath
+      Add-WingetPaths
+      if ((Test-Command 'ffmpeg') -and (Test-Command 'ffprobe')) {
+        $script:Changed.Add('ffmpeg installed with winget (remove: winget uninstall --id Gyan.FFmpeg)')
+      } else {
+        Write-Warning "winget exited with code $rc and ffmpeg/ffprobe are still not visible in this window."
+        $script:ExtraSteps.Add('ffmpeg: if winget reported success, open a NEW terminal (PATH is refreshed only for new windows); otherwise run: winget install --id Gyan.FFmpeg -e  (or download https://www.gyan.dev/ffmpeg/builds/ and add its bin folder to PATH)')
+      }
     }
 
     if ($uvNeeded) {
@@ -260,12 +327,13 @@ Left in place on purpose (delete by hand only if you want them gone):
       Remove-Item Env:\UV_NO_MODIFY_PATH -ErrorAction SilentlyContinue
       if ($rc -ne 0) { Stop-Install 13 'uv' 'the uv installer failed (output above). Install uv by hand (https://docs.astral.sh/uv/) and re-run.' }
       if (-not (Find-Uv)) { Stop-Install 13 'uv' 'uv was installed but could not be found. Open a new terminal and re-run this installer.' }
+      $script:Changed.Add("uv installed in $(Split-Path (Get-Command uv).Source) (remove: delete uv.exe and uvx.exe there)")
     }
 
     Say '==> Installing bili2nb with uv'
     $overrides = Join-Path $tmp 'overrides.txt'
     [IO.File]::WriteAllText($overrides, $OverridesLine + "`n", (New-Object System.Text.UTF8Encoding $false))
-    $listing = (& uv tool list 2>$null) -join "`n"
+    $listing = (Invoke-Capture { uv tool list }) -join "`n"
     if ($listing -match '(?m)^(bili2nb .*)$') { Say "    existing installation found: $($Matches[1]) -> upgrading/reinstalling" }
     $rc = Invoke-Native { uv tool install --force --refresh --python $pythonRequest --overrides $overrides $srcSpec }
     if ($rc -ne 0) {
@@ -276,13 +344,15 @@ a wheel for this platform; a wrong -Ref/-Source. Manual route: download the repo
   uv tool install . --overrides overrides.txt
 "@
     }
+    $script:Changed.Add('bili2nb installed with uv (remove: uv tool uninstall bili2nb)')
 
-    $binDir = (& uv tool dir --bin).Trim()
+    $binDir = ((Invoke-Capture { uv tool dir --bin }) -join '').Trim()
     $onPath = @($env:Path -split ';' | Where-Object { $_.TrimEnd('\') -ieq $binDir.TrimEnd('\') }).Count -gt 0
     if (-not $onPath) {
       Say "==> $binDir is not on your PATH; running ``uv tool update-shell`` (edits your user PATH)"
       $rc = Invoke-Native { uv tool update-shell }
       if ($rc -ne 0) { Write-Warning "'uv tool update-shell' failed. Add $binDir to your PATH manually." }
+      else { $script:Changed.Add("$binDir added to your user PATH by 'uv tool update-shell' (undo: remove that entry in System Properties > Environment Variables)") }
       $env:Path = "$binDir;$env:Path"
     }
     if (-not (Test-Command 'bili2nb')) { Stop-Install 13 'path' "bili2nb was installed but is not found in $binDir." }
@@ -291,7 +361,7 @@ a wheel for this platform; a wrong -Ref/-Source. Manual route: download the repo
     Say '==> Checking the installation: bili2nb doctor'
     $doctorRc = Invoke-Native { bili2nb doctor }
     Say ''
-    if ($doctorRc -eq 0) { Say "Installed. $((& uv tool list 2>$null) | Where-Object { $_ -match '^bili2nb ' })" }
+    if ($doctorRc -eq 0) { Say "Installed. $((Invoke-Capture { uv tool list }) | Where-Object { $_ -match '^bili2nb ' })" }
     Say 'Next step (you do this yourself; the installer never logs in for you):'
     Say '    bili2nb setup'
     if (-not $onPath) { Say ''; Say 'Your user PATH was updated. Open a NEW terminal window before running bili2nb.' }
@@ -312,6 +382,12 @@ a wheel for this platform; a wrong -Ref/-Source. Manual route: download the repo
 }
 
 $code = 0
+# Child tools (Python, uv, winget) print non-ASCII text (the doctor report is Chinese). Make the console
+# and Python agree on UTF-8 for the duration of this script, then restore both.
+$prevPyUtf8 = $env:PYTHONUTF8
+$prevEnc = $null
+try { $prevEnc = [Console]::OutputEncoding; [Console]::OutputEncoding = New-Object System.Text.UTF8Encoding $false } catch { }
+$env:PYTHONUTF8 = '1'
 try {
   $result = @(Invoke-Bili2nbInstall)
   $code = [int]$result[-1]
@@ -324,6 +400,14 @@ try {
     [Console]::Error.WriteLine("`nERROR [unexpected]: $text")
     $code = 13
   }
+  if ($script:Changed.Count -gt 0) {
+    [Console]::Error.WriteLine("`nThis run had already changed (nothing else was touched):")
+    foreach ($c in $script:Changed) { [Console]::Error.WriteLine("  - $c") }
+    [Console]::Error.WriteLine('To roll back: .\install.ps1 -Uninstall removes bili2nb; undo the other items by hand if you wish.')
+  }
+} finally {
+  try { if ($prevEnc) { [Console]::OutputEncoding = $prevEnc } } catch { }
+  if ($null -eq $prevPyUtf8) { Remove-Item Env:\PYTHONUTF8 -ErrorAction SilentlyContinue } else { $env:PYTHONUTF8 = $prevPyUtf8 }
 }
 if ($PSCommandPath) { exit $code }   # run as a file: set the process exit code
 $global:LASTEXITCODE = $code         # run through iex: never close the user's terminal
