@@ -1,26 +1,36 @@
 """Login delegation. Credentials stay in notebooklm-py's own profile dir (never in the project).
 
-V1.2: one default on every OS - Playwright's own Chromium (`chromium`). No system Chrome/Edge is
-required; `--browser chrome|msedge` remain as advanced options. We own the one-time Chromium
-download (visible progress, long timeout, actionable errors) instead of relying on the SDK's silent
-300-second auto-install. Playwright keeps the browser in a per-user cache directory; nothing in the
-user's own Chrome / Edge / Safari is read or changed.
+V1.2.1: the default login browser is the user's own SYSTEM browser (Chrome / Edge, detected from
+well-known local paths - no network). Playwright's bundled Chromium (~170 MB download) is only used
+when the user asks for it (`--browser chromium`) or explicitly agrees after no system browser was
+found; we never download it silently. `--browser chrome|msedge` stay as explicit choices.
+
+Login never destroys an existing good login: the SDK persists whatever Google cookies it saw at the
+moment the app host showed a SID - even without `__Secure-1PSIDTS` - and would overwrite a working
+`storage_state.json`. We snapshot that file first, validate the result (cookie NAMES only; values are
+never read into messages or logs) and restore the snapshot unless the capture is complete.
 """
 
 from __future__ import annotations
 
+import json
 import os
 import shutil
 import subprocess
 import sys
 from collections.abc import Callable
+from pathlib import Path
 
 from bili2nb.errors import Bili2nbError
 
-DEFAULT_BROWSER = "chromium"
 BROWSERS = ("chromium", "chrome", "msedge")
 CHROMIUM_DOWNLOAD_MB = 170  # approximate; shown to the user before the one-time download
 INSTALL_TIMEOUT_SEC = 1800
+BACKUP_SUFFIX = ".bili2nb-bak"
+
+# The SDK's own Tier-1 rule (notebooklm._auth.cookie_policy.MINIMUM_REQUIRED_COOKIES, 0.8.6).
+# Imported when possible so we follow the SDK; this literal is only the fallback.
+_FALLBACK_REQUIRED_COOKIES = frozenset({"SID", "__Secure-1PSIDTS"})
 
 _PROBE = (
     "import os, sys\n"
@@ -31,9 +41,10 @@ _PROBE = (
 )
 
 
-def default_browser() -> str:
-    """Same on every OS: Playwright-managed Chromium (downloaded once if absent)."""
-    return DEFAULT_BROWSER
+def default_browser() -> str | None:
+    """First installed system browser in this OS's preference order, or None (never Chromium)."""
+    found = system_browsers()
+    return found[0] if found else None
 
 
 def _run(cmd, **kw) -> subprocess.CompletedProcess:
@@ -51,23 +62,34 @@ def chromium_installed() -> bool:
     return r.returncode == 0 and "PRESENT" in (r.stdout or "")
 
 
-def system_browsers() -> list[str]:
-    """Chrome / Edge found on this computer (advisory only: used for hints and the fallback offer)."""
-    cands: list[tuple[str, str]] = []
+def _browser_executables() -> list[tuple[str, str]]:
+    """(name, executable path) in PREFERENCE order. Same locations Playwright's `chrome` / `msedge`
+    channels resolve, so "detected" really means "the login can launch it". Local checks only."""
     if sys.platform == "darwin":
-        cands = [("chrome", "/Applications/Google Chrome.app"), ("msedge", "/Applications/Microsoft Edge.app")]
-    elif sys.platform.startswith("win"):
-        roots = [os.environ.get(k) for k in ("ProgramFiles", "ProgramFiles(x86)", "LOCALAPPDATA")]
-        for r in filter(None, roots):
-            cands.append(("chrome", os.path.join(r, "Google", "Chrome", "Application", "chrome.exe")))
-            cands.append(("msedge", os.path.join(r, "Microsoft", "Edge", "Application", "msedge.exe")))
-    else:
-        for n, exe in (("chrome", "google-chrome"), ("msedge", "microsoft-edge")):
-            if shutil.which(exe):
-                cands.append((n, exe))
+        return [
+            ("chrome", "/Applications/Google Chrome.app/Contents/MacOS/Google Chrome"),
+            ("msedge", "/Applications/Microsoft Edge.app/Contents/MacOS/Microsoft Edge"),
+        ]
+    if sys.platform.startswith("win"):
+        roots = [os.environ.get(k) for k in ("LOCALAPPDATA", "ProgramFiles", "ProgramFiles(x86)")]
+        out: list[tuple[str, str]] = []
+        for name, parts in (
+            ("msedge", ("Microsoft", "Edge", "Application", "msedge.exe")),
+            ("chrome", ("Google", "Chrome", "Application", "chrome.exe")),
+        ):
+            out += [(name, os.path.join(r, *parts)) for r in roots if r]
+        return out
+    return [
+        ("chrome", "/opt/google/chrome/chrome"),
+        ("msedge", "/opt/microsoft/msedge/msedge"),
+    ]
+
+
+def system_browsers() -> list[str]:
+    """Installed system browsers, best first (macOS/Linux: chrome, msedge; Windows: msedge, chrome)."""
     found: list[str] = []
-    for name, path in cands:
-        if (os.path.exists(path) or shutil.which(path)) and name not in found:
+    for name, path in _browser_executables():
+        if name not in found and os.path.exists(path):
             found.append(name)
     return found
 
@@ -77,13 +99,13 @@ def _say(msg: str) -> None:
 
 
 def _alternatives() -> str:
-    return "或改用已安装的系统浏览器：bili2nb auth login --browser chrome（或 --browser msedge）。"
+    return "推荐：安装 Chrome 或 Edge 后重新运行 `bili2nb auth login`（会自动使用系统浏览器，无需下载内核）。"
 
 
 def install_chromium() -> None:
     """One-time Chromium download with visible progress. Re-running resumes/retries safely."""
     _say(
-        f"首次登录需要下载浏览器组件 Chromium（约 {CHROMIUM_DOWNLOAD_MB} MB，只下载一次）。\n"
+        f"正在下载浏览器组件 Chromium（约 {CHROMIUM_DOWNLOAD_MB} MB，只下载一次）。\n"
         "它存放在 Playwright 的用户级缓存目录，不会改动你已有的 Chrome / Edge / Safari 及其设置。"
     )
     try:
@@ -94,16 +116,112 @@ def install_chromium() -> None:
     if rc != 0:
         raise Bili2nbError(
             "AUTH_REQUIRED",
-            "Chromium 下载失败（多半是网络问题）。直接重新运行 `bili2nb auth login` 即可重试；"
+            "Chromium 下载失败（多半是网络问题）。可直接重新运行 `bili2nb auth login --browser chromium` 重试；"
             "若所在网络需要代理，请先设置环境变量 HTTPS_PROXY；" + _alternatives(),
             detail=f"playwright install chromium exit {rc}",
             extra={"reason": "browser_download_failed"},
         )
 
 
+# ----------------------------------------------------------------- storage protection
+def storage_path() -> Path:
+    """The active profile's storage_state.json (same resolution as `bili2nb doctor`)."""
+    from notebooklm import paths
+
+    return paths.get_storage_path(os.environ.get("NOTEBOOKLM_PROFILE") or None)
+
+
+def required_cookies() -> frozenset[str]:
+    try:
+        from notebooklm._auth.cookie_policy import MINIMUM_REQUIRED_COOKIES
+
+        return frozenset(MINIMUM_REQUIRED_COOKIES)
+    except (ImportError, AttributeError):  # private import; the literal is the 0.8.6 value
+        return _FALLBACK_REQUIRED_COOKIES
+
+
+def missing_cookies(path: Path) -> list[str]:
+    """Names of required cookies absent (or empty) in a storage_state file. Values are never kept."""
+    try:
+        data = json.loads(Path(path).read_text(encoding="utf-8"))
+        rows = data.get("cookies", []) if isinstance(data, dict) else []
+    except (OSError, ValueError):
+        rows = []
+    have = {
+        r["name"] for r in rows
+        if isinstance(r, dict) and isinstance(r.get("name"), str)
+        and isinstance(r.get("value"), str) and r["value"]
+    }
+    return sorted(required_cookies() - have)
+
+
+def _chmod600(path: Path) -> None:
+    try:
+        os.chmod(path, 0o600)
+    except OSError:  # Windows / odd filesystems: best effort
+        pass
+
+
+class StorageGuard:
+    """Snapshot storage_state.json before a login; restore it unless the new capture is complete."""
+
+    def __init__(self, path: Path):
+        self.path = Path(path)
+        self.backup = self.path.with_name(self.path.name + BACKUP_SUFFIX)
+        self.existed = False
+
+    def snapshot(self) -> None:
+        # A backup left by a crashed earlier run is the last good state if the main file is bad.
+        if self.backup.exists():
+            if not self.path.exists() or missing_cookies(self.path):
+                os.replace(self.backup, self.path)
+                _chmod600(self.path)
+            else:
+                self.backup.unlink()
+        self.existed = self.path.exists()
+        if self.existed:
+            shutil.copyfile(self.path, self.backup)
+            _chmod600(self.backup)
+
+    def restore(self) -> None:
+        if self.existed:
+            if self.backup.exists():
+                os.replace(self.backup, self.path)  # atomic; keeps the original bytes
+                _chmod600(self.path)
+        elif self.path.exists():
+            self.path.unlink()  # there was no login before; do not leave an unusable one
+
+    def discard(self) -> None:
+        self.backup.unlink(missing_ok=True)
+
+
+def _incomplete_error(guard: StorageGuard, detail: str) -> Bili2nbError:
+    kept = ("原有登录状态保持不变。" if guard.existed
+            else "本次没有保存任何登录状态。")
+    return Bili2nbError(
+        "AUTH_REQUIRED",
+        f"登录没有完成（{detail}），{kept}"
+        "请重新运行 `bili2nb auth login`；若浏览器窗口自己关闭了，先退出所有 Chrome / Edge 窗口，"
+        "并在登录后等页面完整显示 NotebookLM 首页再等待，不要手动关闭窗口。" + _alternatives(),
+        extra={"reason": "login_not_completed"},
+    )
+
+
 def run_login(browser: str | None = None, timeout_sec: int = 300) -> None:
-    """Run the SDK's interactive browser login. The USER signs in; we never see the cookies."""
-    browser = browser or default_browser()
+    """Run the SDK's interactive browser login. The USER signs in; we never see the cookies.
+
+    `browser=None` means "the system browser"; with none installed this raises (it never downloads
+    Chromium on its own - that needs `--browser chromium` or the consent in `login_with_fallback`).
+    """
+    if browser is None:
+        browser = default_browser()
+        if browser is None:
+            raise Bili2nbError(
+                "AUTH_REQUIRED",
+                f"没有找到 Chrome 或 Edge。请先安装其一；或明确指定 `--browser chromium` 下载 Playwright Chromium"
+                f"（约 {CHROMIUM_DOWNLOAD_MB} MB）。",
+                extra={"reason": "no_system_browser"},
+            )
     if browser not in BROWSERS:
         raise Bili2nbError("INTERNAL", f"unsupported browser: {browser}")
     if browser == "chromium" and not chromium_installed():
@@ -112,14 +230,25 @@ def run_login(browser: str | None = None, timeout_sec: int = 300) -> None:
         sys.executable, "-m", "notebooklm", "login",
         "--browser", browser, "--browser-timeout", str(timeout_sec),
     ]
-    rc = _run(cmd).returncode  # inherits the terminal (interactive)
-    if rc != 0:
-        raise Bili2nbError(
-            "AUTH_REQUIRED",
-            f"登录未完成（exit {rc}）：可能是浏览器没能启动，或在 {timeout_sec} 秒内没有完成 Google 登录。"
-            "重新运行 `bili2nb auth login` 重试；" + _alternatives(),
-            extra={"reason": "login_not_completed"},
-        )
+    guard = StorageGuard(storage_path())
+    guard.snapshot()
+    try:
+        rc = _run(cmd).returncode  # inherits the terminal (interactive)
+        if rc != 0:
+            guard.restore()
+            raise _incomplete_error(
+                guard, f"exit {rc}：浏览器没能启动、被关闭，或在 {timeout_sec} 秒内没有完成 Google 登录")
+        missing = missing_cookies(guard.path)
+        if missing:
+            guard.restore()
+            raise _incomplete_error(guard, "没有拿到完整的登录 Cookie：缺少 " + "、".join(missing))
+    except BaseException:  # incl. Ctrl-C: never leave a half-written login behind
+        if missing_cookies(guard.path):
+            guard.restore()  # no-op when already restored
+        else:
+            guard.discard()
+        raise
+    guard.discard()
 
 
 def login_with_fallback(
@@ -129,21 +258,25 @@ def login_with_fallback(
     confirm: Callable[[str], bool],
     timeout_sec: int = 300,
 ) -> None:
-    """`run_login`, plus ONE interactive offer to retry with an installed Chrome/Edge.
-
-    Offered only when: the user did not pick a browser explicitly, the terminal is interactive
-    (never for --json / pipes), and a system browser actually exists. Never switches silently.
-    """
-    try:
+    """Pick the login browser. Explicit choice wins; else the system browser; else ask (never silent)."""
+    if browser is not None or default_browser() is not None:
         run_login(browser, timeout_sec=timeout_sec)
         return
-    except Bili2nbError as e:
-        if browser is not None or not interactive or e.code != "AUTH_REQUIRED":
-            raise
-        alts = system_browsers()
-        if not alts:
-            raise
-        _say(f"[AUTH_REQUIRED] {e.message}")
-        if not confirm(f"改用本机已安装的 {alts[0]} 再试一次？"):
-            raise
-        run_login(alts[0], timeout_sec=timeout_sec)
+    msg = (
+        "没有找到系统浏览器（Chrome 或 Edge）。推荐先安装其中之一，然后重新运行 `bili2nb auth login`。\n"
+        f"也可以明确同意下载 Playwright Chromium（约 {CHROMIUM_DOWNLOAD_MB} MB，只下载一次）。"
+    )
+    if not interactive:
+        raise Bili2nbError(
+            "AUTH_REQUIRED",
+            msg.replace("\n", " ") + " 非交互模式不会自动下载；要下载请显式运行 "
+            "`bili2nb auth login --browser chromium`。",
+            extra={"reason": "no_system_browser"},
+        )
+    _say(msg)
+    if not confirm(f"现在下载 Playwright Chromium（约 {CHROMIUM_DOWNLOAD_MB} MB）并用它登录？"):
+        raise Bili2nbError(
+            "AUTH_REQUIRED", "已取消。请安装 Chrome 或 Edge 后重新运行 `bili2nb auth login`。",
+            extra={"reason": "no_system_browser"},
+        )
+    run_login("chromium", timeout_sec=timeout_sec)

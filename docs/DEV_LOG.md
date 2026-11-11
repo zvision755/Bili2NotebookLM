@@ -121,3 +121,10 @@
 - 顺带：Linux PDF 中文字体候选路径新增 Fedora/Arch/openSUSE 的 `wqy-microhei.ttc`（`pdf.py`），让非 Debian 发行版装字体后 `doctor` 的 pdf-font 检查能通过。
 - 测试：`tests/unit/test_installers.py`（PATH 垫片沙盒，离线）；macOS arm64 隔离沙盒真实安装/重跑/卸载通过；Rosetta 不可用，x86_64 未验证；本机无 `shellcheck`/`pwsh`，对应检查跳过。
 - 范围调整（监工转述用户要求）：**不要 CI**，已删除 `installers.yml`；改为"保守 + 本地测试包"：计划整份需确认（无终端必须 `--yes`），失败时列出已改动项与回滚办法；新增默认关闭、只允许私有地址的 `--insecure-source` / `-InsecureSource`；新增 `scripts/serve_installer_test.sh`（`git archive` HEAD + 局域网 http 服务）与 `docs/INSTALLER_TEST_WINDOWS.md` / `INSTALLER_TEST_MACOS.md`；`install.ps1` 针对 PowerShell 5.1/7、winget 缺失、ffmpeg 装完后 PATH、UTF-8 输出做了加固（均未真实运行）。Linux 只写不测。
+
+## V1.2.6：登录改用系统浏览器 + 失败不覆盖旧登录（2026-11-12，本地分支 `fix/login-system-browser`，未推送）
+- 起因：用户真实首次登录：Playwright Chromium 下载失败，改用 Chrome 后窗口"闪退"，SDK 仍保存了缺 `__Secure-1PSIDTS` 的 Cookie，**覆盖了原先可用的 `storage_state.json`**，预检 `AUTH_REQUIRED`。用户明确反对"下载浏览器内核"。
+- 决策（覆盖 V1.2 设计里"默认 Chromium"）：默认登录浏览器 = 自动检测到的系统浏览器（macOS/Linux：chrome → msedge；Windows：msedge → chrome；本地路径检测，与 Playwright channel 解析的位置一致，不联网）。检测不到时：交互终端提示安装或明确同意后才下载 Chromium（默认回答 N），非交互直接报错；`--browser chromium` 仍可显式使用（保留 30 分钟超时与失败分类）。`doctor` 的 `login-browser` 改为报告检测结果（仅没有系统浏览器时 WARN）。
+- 保护旧登录：`run_login` 登录前备份 `storage_state.json`，之后校验 SDK 的必需 Cookie（`SID`、`__Secure-1PSIDTS`，名称+非空）；不齐全 / 退出码非 0 / Ctrl-C → 恢复备份（首次登录则删除不完整文件），提示"原有登录状态保持不变"。崩溃遗留的备份下次启动时自动恢复。不打印、不记录 Cookie 值。
+- 闪退根因（源码推断，未实测）与"复用默认浏览器"评估见 [LOGIN_EVALUATION.md](LOGIN_EVALUATION.md)：SDK 在见到 `SID` 的瞬间抓取并**自己关闭窗口**，此时 `__Secure-1PSIDTS` 常还没下发，且它设计上仍会写盘。
+- 测试：重写 `tests/unit/test_login.py`（27 项，全部离线）。未做：真实登录验证；Windows/Linux 检测路径的真机验证。

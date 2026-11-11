@@ -118,7 +118,7 @@ sh install.sh --uninstall        # 或：uv tool uninstall bili2nb
 本地（2026-11-12，macOS arm64，uv 0.13.7）。注意：下面的沙盒真实安装是在"整份计划都要确认"和"失败时列出已改动项"这两处改动**之前**做的；之后只重新做了 `--dry-run`、`sh -n` 和离线单元测试，没有再跑完整安装（用户会在真实环境自己运行）：
 
 - **沙盒真实安装**（`HOME`、`XDG_*`、`UV_TOOL_DIR`、`UV_TOOL_BIN_DIR`、`UV_PYTHON_INSTALL_DIR` 全指向临时目录，uv 缓存复用；PATH 里保留系统已有的 uv 和 ffmpeg；`--no-system-packages --source <本地检出>`）：
-  - 首次安装：装出 `bili2nb` 与 `bili2notebooklm`，两个命令 `--help` 正常，`bili2nb doctor` 全部 OK（仅 Google 登录/Chromium 为预期 WARN），沙盒 `.zshenv` 中写入了 PATH 行。
+  - 首次安装：装出 `bili2nb` 与 `bili2notebooklm`，两个命令 `--help` 正常，`bili2nb doctor` 全部 OK（仅 Google 登录为预期 WARN；系统浏览器检测应为 OK，无 Chrome/Edge 时为 WARN），沙盒 `.zshenv` 中写入了 PATH 行。
   - 重跑：打印"existing installation found … upgrading/reinstalling"，退出码 0（幂等）。
   - `--uninstall`：两个命令被移除，`uv tool list` 为空；再次卸载提示"Nothing to do"。
 - **uv 缺失 + 默认来源**（PATH 只有 `/usr/bin:/bin`，不带 `--source`）：脚本从 `astral.sh` 下载并运行 uv 官方安装器（`UV_NO_MODIFY_PATH=1`），再从 GitHub 归档 `.../archive/main.tar.gz`（当时 `main` 即 V1.2）装出两个命令；ffmpeg 不在 PATH 时 `doctor` 报 FAIL，脚本按设计以退出码 14 结束。（该测试有一次 `astral.sh` 连接被重置的瞬时网络失败，脚本正确地以退出码 12 退出，重试后通过。）
@@ -163,9 +163,9 @@ sh install.sh --uninstall        # 或：uv tool uninstall bili2nb
 | 5 | winget 装 `Gyan.FFmpeg` 后脚本能在**同一窗口**找到 ffmpeg/ffprobe | portable 包路径、Links 目录、杀软/SmartScreen；winget 未登录或源协议提示 |
 | 6 | `uv tool install` 成功，`bili2nb`、`bili2notebooklm` 出现在 bin 目录 | 依赖下载慢/被拦；Defender 对新 exe 的扫描 |
 | 7 | `uv tool update-shell` 把 bin 目录加入用户 PATH，**新终端**里命令可用 | Windows 上的行为未文档化 |
-| 8 | `bili2nb doctor` 的中文输出不乱码，必需项全 OK | 控制台编码（5.1 + 旧控制台）、Playwright Chromium 为 WARN 属正常 |
+| 8 | `bili2nb doctor` 的中文输出不乱码，必需项全 OK | 控制台编码（5.1 + 旧控制台）；`login-browser` 在没有 Edge/Chrome 时为 WARN 属正常 |
 | 9 | `bili2nb convert <短视频> --audio-only` 本地产出 `audio.m4a`（不登录） | yt-dlp 与 ffmpeg 在 Windows 的路径/编码；B 站网络访问 |
 | 10 | 重跑 = 升级（`existing installation found`），不产生多份 | `--force --refresh` 在 Windows 上替换正在使用的 exe（若有终端正在运行 bili2nb 会失败） |
 | 11 | `-Uninstall` 移除两个命令，且不动工作目录/`.notebooklm` | — |
 | 12 | 用户名含中文/空格时全流程可用（若你的账户是这样） | Python、uv、临时目录对非 ASCII 路径的处理 |
-| 13 | （仅 ARM64）默认拒绝退出码 10；`-AllowX64Emulation` 实验路径 | x64 Python 在 ARM 上的模拟与 Playwright Chromium |
+| 13 | （仅 ARM64）默认拒绝退出码 10；`-AllowX64Emulation` 实验路径 | x64 Python 在 ARM 上的模拟 |

@@ -124,7 +124,7 @@ def _interactive_login(browser: str | None, *, interactive: bool) -> None:
     from bili2nb.notebook import auth
 
     auth.login_with_fallback(
-        browser, interactive=interactive, confirm=lambda msg: typer.confirm(msg, default=True)
+        browser, interactive=interactive, confirm=lambda msg: typer.confirm(msg, default=False)
     )
 
 
@@ -155,7 +155,7 @@ def _with_login_offer(fn, as_json: bool):
 def setup(
     work_dir: Path = typer.Option(None, "--work-dir", help="Work directory (skips the prompt)."),
     browser: str = typer.Option(
-        None, help="chromium (default on every OS; downloaded once, ~170 MB), or chrome / msedge to use an installed one."
+        None, help="Default: your installed Chrome / Edge (auto-detected). Or chrome / msedge explicitly; chromium downloads ~170 MB (only if you ask)."
     ),
     no_login: bool = typer.Option(False, "--no-login", help="Do not open the Google login."),
     as_json: bool = typer.Option(False, "--json", help="Single JSON object on stdout."),
@@ -197,7 +197,7 @@ def doctor_cmd(
 @auth_app.command("login")
 def auth_login(
     browser: str = typer.Option(
-        None, help="chromium (default on every OS; downloaded once, ~170 MB), or chrome / msedge to use an installed one."
+        None, help="Default: your installed Chrome / Edge (auto-detected). Or chrome / msedge explicitly; chromium downloads ~170 MB (only if you ask)."
     ),
 ):
     """One-time interactive Google sign-in in a browser window (you sign in yourself)."""

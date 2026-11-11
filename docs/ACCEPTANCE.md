@@ -127,9 +127,9 @@
 范围与设计见 [V1.2_DESIGN.md](V1.2_DESIGN.md)。每条需在 TEST_REPORT.md 留下证据；**PASS / FAIL / BLOCKED 如实标注，Mock 测试不得冒充真实验收**。
 
 登录：
-1. 三个平台的 `setup` 与 `auth login` 默认行为一致（Playwright Chromium）；显式 `--browser chrome|msedge` 仍可用。（离线单元测试 + CI 三平台 Chromium 安装/启动任务）
-2. 没有 Chrome / Edge 的机器能完成登录。（**需要真实干净机器**；CI runner 自带浏览器，只能证明捆绑 Chromium 可安装、可启动。）
-3. 下载失败、启动失败、未完成登录各有明确错误与重试方法；未登录时 import 报 `AUTH_REQUIRED`；不读取/修改用户已有浏览器配置。
+1. 三个平台的 `setup` 与 `auth login` 默认使用自动检测到的系统浏览器（macOS/Linux：chrome → msedge；Windows：msedge → chrome），不下载内核；显式 `--browser chrome|msedge|chromium` 仍可用。（V1.2.6 起；离线单元测试）
+2. 没有 Chrome / Edge 的机器：交互时提示安装或明确同意后才下载 Chromium，非交互时报错并给出办法，绝不静默下载。（离线单元测试；**真实干净机器上的完整登录尚未验证**。）
+3. 下载失败、启动失败、未完成登录各有明确错误与重试方法；登录未完成/Cookie 不齐全（缺 `__Secure-1PSIDTS`）时不覆盖原有 `storage_state.json`；未登录时 import 报 `AUTH_REQUIRED`；不读取/修改用户已有浏览器配置。
 
 多 P（离线，Mock NotebookLM）：
 4. 单 P：1 笔记本 2 来源；3 P：1 笔记本 6 来源；指定 P2：1 笔记本 2 来源；`--audio-only`：3 个音频来源；部分 P 无画面：该 P 仅音频并有 warning。

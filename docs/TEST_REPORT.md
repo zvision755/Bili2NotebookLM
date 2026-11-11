@@ -29,7 +29,7 @@
 | 项目 | 结论 | 证据 |
 |---|---|---|
 | 离线测试 | PASS（549 项，其中 V1.2.1 的 `--part` 范围/列表 71 项） | `uv run pytest -q tests/unit`；Ruff 干净 |
-| 登录默认 Chromium（三平台一致、显式 chrome/msedge 透传、失败分类、回退只在交互时询问） | PASS（离线） | `tests/unit/test_login.py`（Mock 子进程，不启动浏览器、不访问 Google） |
+| 登录默认系统浏览器（V1.2.6：检测顺序、无系统浏览器时交互确认/非交互报错且不静默下载、显式 chromium 才下载、不完整登录不覆盖旧 `storage_state.json`、不泄露 Cookie 值、doctor 报告检测结果） | PASS（离线） | `tests/unit/test_login.py`（Mock 子进程与合成 Cookie 文件，不启动浏览器、不访问 Google）。**真实系统浏览器登录尚未验证**（需用户手动） |
 | 本机捆绑 Chromium 可启动 | PASS（仅 macOS 27 / arm64） | Chromium 156.0.8078.4，有窗口与无头模式均启动并渲染本地页面；未访问任何网站 |
 | Playwright 自带下载器在本机网络下失败 | 已记录（真实现象） | `playwright install chromium` 反复在 0% 报 "server closed connection"，curl 可下载同一文件；错误提示已覆盖重试/代理/改用 chrome 或 msedge |
 | 多 P 枚举（一次 API 调用取全部分 P；不退回 P1） | PASS（离线）+ 真实 | `tests/unit/test_parts.py`；真实视频 `BV1W64y147w7`（30 个分 P）一次取到全部 CID |

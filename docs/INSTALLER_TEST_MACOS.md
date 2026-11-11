@@ -25,6 +25,10 @@ uv tool list
 # 4. 本地转换（不登录 Google）
 bili2nb convert <B站短视频URL或BV号> --audio-only --part 1 --output "$(mktemp -d)"
 
+# 4b.（需要你本人操作）首次登录：应直接打开系统 Chrome，全程没有"下载 Chromium"
+bili2nb setup        # 或 bili2nb auth login；登录后等页面完整显示 NotebookLM 再等
+# 若登录没有完成，应提示"原有登录状态保持不变"，且 ~/.notebooklm 里原有登录文件内容不变
+
 # 5. 幂等重跑（应显示 "existing installation found ... upgrading/reinstalling"，退出码 0）
 sh install.sh --source "$PWD" --yes 2>&1 | tee install-test-rerun.log
 
@@ -37,7 +41,7 @@ sh install.sh --uninstall
 ## 预期
 
 - 第 1 步：`platform : macOS ... (macos arm64)`、计划 1/2/4/5/6 项、`Only user-level locations are modified`、`Dry run: nothing was changed.`，退出码 0。
-- 第 2 步：问 `Proceed with the plan above? [y/N]`；你已有 uv 和 ffmpeg，所以只会做 `uv tool install`，若 uv 的 bin 目录不在 PATH 才会运行 `uv tool update-shell`；最后 `bili2nb doctor` 全 `[ OK ]`（仅 `google-login`、`login-browser` 为 WARN），打印 `Next step ... bili2nb setup`。**不会**自动登录 Google。
+- 第 2 步：问 `Proceed with the plan above? [y/N]`；你已有 uv 和 ffmpeg，所以只会做 `uv tool install`，若 uv 的 bin 目录不在 PATH 才会运行 `uv tool update-shell`；最后 `bili2nb doctor` 全 `[ OK ]`（仅 `google-login` 为 WARN；`login-browser` 应为 OK 并显示"检测到系统浏览器：chrome"——安装脚本**不会**下载任何浏览器内核），打印 `Next step ... bili2nb setup`。**不会**自动登录 Google。
 - 第 3 步：两个命令都能运行。
 - 第 5 步：同样成功，`uv tool list` 里仍只有一个 `bili2nb`。
 - 第 6 步：命令被移除；你的工作目录（`~/Library/Application Support/Bili2NotebookLM`）、`~/.notebooklm` 登录状态、uv、ffmpeg 都**保留**。

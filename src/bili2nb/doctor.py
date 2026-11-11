@@ -145,14 +145,12 @@ def run_checks(online: bool = False) -> dict:
         checks.append(_check("google-login", "warn", "尚未登录 Google", "运行：bili2nb setup（或 bili2nb auth login）。未登录时 convert 仍可用，import 不可用"))
 
     system = auth.system_browsers()
-    extra = f"（另检测到系统浏览器：{'、'.join(system)}，可用 --browser 选用）" if system else ""
-    if auth.chromium_installed():
-        checks.append(_check("login-browser", "ok", f"Playwright Chromium 已就绪（默认登录浏览器）{extra}"))
+    if system:
+        checks.append(_check("login-browser", "ok", f"检测到系统浏览器：{'、'.join(system)}（登录默认使用 {system[0]}，无需下载）"))
     else:
         checks.append(_check(
-            "login-browser", "warn",
-            f"Chromium 尚未下载（首次登录时自动下载，约 {auth.CHROMIUM_DOWNLOAD_MB} MB）{extra}",
-            "运行 bili2nb setup（或 bili2nb auth login）；网络受限时可用 --browser chrome / msedge 改用系统浏览器",
+            "login-browser", "warn", "没有检测到系统浏览器（Chrome / Edge）",
+            f"请安装 Chrome 或 Edge；或登录时明确同意下载 Playwright Chromium（约 {auth.CHROMIUM_DOWNLOAD_MB} MB）：bili2nb auth login --browser chromium",
         ))
 
     if online:

@@ -61,7 +61,7 @@ bili2nb setup
 bili2nb BV1VV4y1V7Pz
 ```
 
-三个系统的登录方式一致：默认使用 Playwright 管理的 **Chromium**，**不需要**预先装 Chrome 或 Edge（首次登录会下载约 170 MB，只下载一次）。想用已装的浏览器就 `bili2nb setup --browser chrome`（或 `msedge`）。工作目录默认是 `%APPDATA%\Bili2NotebookLM`。
+三个系统的登录方式一致：自动使用你电脑上已装的**系统浏览器**（Windows 优先 Edge，其次 Chrome；macOS / Linux 优先 Chrome，其次 Edge），**不会下载浏览器内核**。想指定就 `bili2nb setup --browser msedge`（或 `chrome`）。工作目录默认是 `%APPDATA%\Bili2NotebookLM`。
 
 ### macOS（终端）
 
@@ -83,7 +83,7 @@ bili2nb setup
 bili2nb BV1VV4y1V7Pz
 ```
 
-登录默认使用 Playwright 管理的 **Chromium**，不需要装 Chrome（首次登录会下载约 170 MB，只下载一次）；想用已装的 Chrome 就 `bili2nb setup --browser chrome`。工作目录默认是 `~/Library/Application Support/Bili2NotebookLM`。
+登录自动使用已装的 **Chrome**（没有则 Edge），不会下载浏览器内核；想指定就 `bili2nb setup --browser msedge`。工作目录默认是 `~/Library/Application Support/Bili2NotebookLM`。
 
 ### Linux（Debian / Ubuntu 为例）
 
@@ -95,7 +95,7 @@ cd Bili2NotebookLM
 uv tool install . --overrides overrides.txt
 uv tool update-shell                                  # 然后重新打开终端
 bili2nb doctor
-bili2nb setup                                         # 登录 Google 需要图形桌面环境（默认自动下载 Chromium，不需要装 Chrome）
+bili2nb setup                                         # 登录 Google 需要图形桌面环境（自动使用已装的 Chrome / Edge，不下载浏览器内核）
 ```
 
 ### 装好之后
@@ -206,12 +206,12 @@ bili2nb BV1xxxxxxxxx --part 8-27 --merge-sources
    - Windows 默认：`%APPDATA%\Bili2NotebookLM`
    - 想改位置：再运行 `bili2notebooklm setup`，或直接 `bili2notebooklm setup --work-dir D:\bili2nb`；也可用环境变量 `BILI2NB_HOME`（优先级最高）。
 2. **Google 登录**：弹出浏览器，你自己登录 Google；工具只保存登录状态，不经过本工具、不进日志。之后无需重复登录（登录失效时会再提示）。不需要手工复制 Cookie，B 站公开视频也不需要 B 站 Cookie。
-   - 默认浏览器是 Playwright 管理的 **Chromium**（三个系统一致），不需要预装 Chrome 或 Edge。**首次登录会先下载约 170 MB 的浏览器组件**（显示进度，只下载一次，存放在 Playwright 的用户级缓存目录，不会改动你已有的 Chrome / Edge / Safari 及其设置）。
-   - 想用已装的浏览器：`bili2nb auth login --browser chrome`（或 `msedge`）。
-   - **下载失败**（网络或代理问题）：直接重新运行 `bili2nb auth login` 即可重试；需要代理时先设置 `HTTPS_PROXY`；或改用 `--browser chrome|msedge`。
-   - **浏览器没能启动 / 没在 5 分钟内登录完**：同样重新运行 `bili2nb auth login`；交互终端里，Chromium 失败且检测到本机有 Chrome 或 Edge 时，会询问是否改用它重试。
+   - 默认使用本机已装的**系统浏览器**，本地检测、不联网：macOS / Linux 先 Chrome 后 Edge，Windows 先 Edge 后 Chrome；`bili2nb doctor` 的 `login-browser` 会显示检测结果。**不会下载浏览器内核。**
+   - 想指定：`bili2nb auth login --browser chrome`（或 `msedge`）。
+   - **检测不到 Chrome / Edge**：交互终端里会提示"请安装 Chrome 或 Edge；或明确同意后下载 Playwright Chromium（约 170 MB）"，你确认后才会下载；非交互时直接报错并给出办法，绝不静默下载。也可显式用 `--browser chromium`（下载失败时重新运行同一命令重试；需要代理先设置 `HTTPS_PROXY`）。
+   - **登录失败不会毁掉原有登录**：登录前先备份 `storage_state.json`，登录后检查必需 Cookie（含 `__Secure-1PSIDTS`）是否齐全；不齐全、浏览器被关闭或超时（默认 5 分钟）都视为"登录没有完成"，自动恢复原文件，并提示"原有登录状态保持不变"。重新运行 `bili2nb auth login` 即可；若浏览器窗口自己关了，先退出所有 Chrome / Edge 窗口再试。
    - Linux 需要图形桌面环境；无桌面的服务器请在有桌面的机器上登录一次。
-   - 暂不支持读取你已有浏览器里的 Google 登录状态（`--browser-cookies`）：它会读取浏览器里的全部 Google Cookie，隐私面更大，且各平台的 Cookie 加密/权限问题较多，见 [V1.2 设计](docs/V1.2_DESIGN.md)。
+   - 暂不支持读取你已有浏览器里的 Google 登录状态（`--browser-cookies`）：它会读取浏览器里的全部 Google Cookie，隐私面更大，且各平台的 Cookie 加密/权限问题较多，见 [登录方案评估](docs/LOGIN_EVALUATION.md)。
 
 非终端环境（脚本/`--json`）不会弹任何提问，缺登录时返回错误码 `AUTH_REQUIRED`。
 
