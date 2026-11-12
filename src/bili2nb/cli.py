@@ -12,6 +12,7 @@ from typer.core import TyperGroup
 from bili2nb import config
 from bili2nb.bilibili.parser import normalize_input
 from bili2nb.errors import Bili2nbError
+from bili2nb.i18n import t
 
 
 def ensure_utf8_streams() -> None:
@@ -55,9 +56,12 @@ class _DefaultImportGroup(TyperGroup):
 app = typer.Typer(
     cls=_DefaultImportGroup,
     help="Bilibili video -> NotebookLM (audio + keyframe PDF).\n\n"
-    "Usage: bili2notebooklm <B站链接 或 BV号>   (first run guides you through setup)\n\n"
-    "Multi-part (分P) videos: all parts go into ONE notebook unless you pick some with ?p=N or "
-    "--part (8, 8-27, 1,3,5, 1-3,7).",
+    + t("Usage: bili2notebooklm <B站链接 或 BV号>   (first run guides you through setup)\n\n"
+        "Multi-part (分P) videos: all parts go into ONE notebook unless you pick some with ?p=N or "
+        "--part (8, 8-27, 1,3,5, 1-3,7).",
+        "Usage: bili2notebooklm <Bilibili URL or BV id>   (first run guides you through setup)\n\n"
+        "Multi-part videos: all parts go into ONE notebook unless you pick some with ?p=N or "
+        "--part (8, 8-27, 1,3,5, 1-3,7)."),
     no_args_is_help=True,
 )
 auth_app = typer.Typer(help="NotebookLM authentication.", no_args_is_help=True)
@@ -88,16 +92,20 @@ def _setup_flow(work_dir: Path | None, browser: str | None, login: bool | None, 
     interactive_dir = work_dir is None
     if interactive_dir:
         current = config.data_dir()
-        typed = typer.prompt("工作目录（存放任务记录和临时文件，回车使用默认）", default=str(current))
+        typed = typer.prompt(t("工作目录（存放任务记录和临时文件，回车使用默认）",
+                            "Work directory (job records and temp files; press Enter for the default)"),
+                          default=str(current))
         work_dir = Path(typed.strip() or str(current))
     chosen = config.save_work_dir(work_dir)
     if not as_json:
-        typer.echo(f"工作目录: {chosen}")
+        typer.echo(t(f"工作目录: {chosen}", f"Work directory: {chosen}"))
         if os.environ.get("BILI2NB_HOME"):
-            typer.echo("  注意：环境变量 BILI2NB_HOME 已设置，它会优先于这里的设置。", err=True)
+            typer.echo(t("  注意：环境变量 BILI2NB_HOME 已设置，它会优先于这里的设置。",
+                         "  Note: the BILI2NB_HOME environment variable is set and takes precedence over this."), err=True)
     state = "skipped"
     if login is None and not as_json:
-        login = typer.confirm("现在打开浏览器登录 Google（登录状态只保存在本机，不会经过本工具）？", default=True)
+        login = typer.confirm(t("现在打开浏览器登录 Google（登录状态只保存在本机，不会经过本工具）？",
+                               "Open a browser to sign in to Google now (the session stays on this computer and never passes through this tool)?"), default=True)
     if login:
         _interactive_login(browser, interactive=not as_json and _is_tty())
         state = "done"
@@ -111,7 +119,7 @@ def _run_setup_wizard() -> None:
 def _ensure_setup(interactive: bool) -> None:
     """First run in a real terminal: guide the user once. Never prompts non-interactively."""
     if interactive and not config.is_configured():
-        typer.echo("首次使用：先做一次简单设置。")
+        typer.echo(t("首次使用：先做一次简单设置。", "First run: a quick one-time setup."))
         _run_setup_wizard()
 
 
@@ -145,7 +153,7 @@ def _with_login_offer(fn, as_json: bool):
         if e.code != "AUTH_REQUIRED" or not interactive:
             raise
         typer.echo(f"[AUTH_REQUIRED] {e.message}", err=True)
-        if not typer.confirm("现在打开浏览器登录 Google？", default=True):
+        if not typer.confirm(t("现在打开浏览器登录 Google？", "Open a browser to sign in to Google now?"), default=True):
             raise
         _interactive_login(None, interactive=True)
         return fn()  # preflight runs before any download, so re-running is safe
@@ -186,9 +194,10 @@ def doctor_cmd(
         for c in report["checks"]:
             typer.echo(f"{tag[c['status']]} {c['name']:<18} {c['detail']}")
             if c["hint"] and c["status"] != "ok":
-                typer.echo(f"       修复: {c['hint']}")
-        typer.echo({"ok": "结果：全部正常。", "warn": "结果：可以使用，但有提示项（见 WARN）。",
-                    "fail": "结果：有必须修复的问题（见 FAIL）。"}[report["status"]])
+                typer.echo(t(f"       修复: {c['hint']}", f"       Fix: {c['hint']}"))
+        typer.echo({"ok": t("结果：全部正常。", "Result: all good."),
+                    "warn": t("结果：可以使用，但有提示项（见 WARN）。", "Result: usable, but see the WARN items."),
+                    "fail": t("结果：有必须修复的问题（见 FAIL）。", "Result: problems that must be fixed (see FAIL).")}[report["status"]])
     code = doctor.exit_code(report)
     if code:
         raise typer.Exit(code)
@@ -256,7 +265,8 @@ def convert(
             audio_only=audio_only,
         )
     except KeyboardInterrupt:
-        raise _fail(Bili2nbError("INTERRUPTED", "已中断，临时文件已清理，未生成不完整的产物。"), as_json)
+        raise _fail(Bili2nbError("INTERRUPTED", t("已中断，临时文件已清理，未生成不完整的产物。",
+                                                       "Interrupted. Temp files were removed; no incomplete output was left behind.")), as_json)
     except Bili2nbError as e:
         raise _fail(e, as_json)
     if as_json:
@@ -301,10 +311,13 @@ def _print_job(res: dict) -> None:
     cl = res.get("cleanup") or {}
     if cl.get("status") == "done":
         from bili2nb.importer import human_bytes
-        typer.echo(f"  cleaned  : 已核对云端并清理本地文件，释放 {human_bytes(cl['freed_bytes'])}"
-                   + (f"（保留其它分 P：{len(cl['kept_other_parts'])} 个）" if cl.get("kept_other_parts") else ""))
+        kept = len(cl.get("kept_other_parts") or [])
+        typer.echo(t(f"  cleaned  : 已核对云端并清理本地文件，释放 {human_bytes(cl['freed_bytes'])}"
+                     + (f"（保留其它分 P：{kept} 个）" if kept else ""),
+                     f"  cleaned  : cloud verified, local files removed, freed {human_bytes(cl['freed_bytes'])}"
+                     + (f" (kept {kept} other part(s))" if kept else "")))
     elif cl.get("status") == "failed_verify":
-        typer.echo("  cleaned  : 云端核对未通过，本地文件已保留")
+        typer.echo(t("  cleaned  : 云端核对未通过，本地文件已保留", "  cleaned  : cloud check failed, local files kept"))
     if res.get("error_code"):
         typer.echo(f"  error    : {res['error_code']} - {res.get('error_message')}")
     for w in res.get("warnings", []):
@@ -323,7 +336,7 @@ def _guard(fn, as_json: bool):
     try:
         return _with_login_offer(fn, as_json)
     except KeyboardInterrupt:
-        raise _fail(Bili2nbError("INTERRUPTED", "已中断。"), as_json) from None
+        raise _fail(Bili2nbError("INTERRUPTED", t("已中断。", "Interrupted.")), as_json) from None
     except Bili2nbError as e:
         raise _fail(e, as_json) from None
 
@@ -379,7 +392,8 @@ def status(job_id: str = typer.Argument(..., help="Job id"),
 
     job = JobStore().get(job_id)
     if job is None:
-        raise _fail(Bili2nbError("JOB_NOT_FOUND", f"找不到任务 {job_id}。用 `bili2nb jobs` 查看。"), as_json)
+        raise _fail(Bili2nbError("JOB_NOT_FOUND", t(f"找不到任务 {job_id}。用 `bili2nb jobs` 查看。",
+                                                f"Job {job_id} not found. Run `bili2nb jobs` to list jobs.")), as_json)
     _emit(job_to_dict(job), as_json)
 
 
@@ -427,7 +441,8 @@ def clean(
     try:
         entries = cl.plan_clean(jobs_all, root, job_id=job_id)
     except KeyError:
-        raise _fail(Bili2nbError("JOB_NOT_FOUND", f"找不到任务 {job_id}。用 `bili2nb jobs` 查看。"), as_json) from None
+        raise _fail(Bili2nbError("JOB_NOT_FOUND", t(f"找不到任务 {job_id}。用 `bili2nb jobs` 查看。",
+                                                f"Job {job_id} not found. Run `bili2nb jobs` to list jobs.")), as_json) from None
     freed = 0
     if yes:
         by_id = {j.job_id: j for j in jobs_all}
@@ -449,7 +464,7 @@ def clean(
                                     ensure_ascii=False) + "\n")
         return
     if not entries:
-        typer.echo("没有可清理的本地文件。")
+        typer.echo(t("没有可清理的本地文件。", "No local files to clean."))
         return
     for e in entries:
         note = f"  [{e['skipped']}]" if e["skipped"] else ""
@@ -458,6 +473,7 @@ def clean(
         for w in e.get("warnings", []):
             typer.echo(f"  warning: {w}")
     if yes:
-        typer.echo(f"已清理，释放 {human_bytes(total)}。")
+        typer.echo(t(f"已清理，释放 {human_bytes(total)}。", f"Cleaned, freed {human_bytes(total)}."))
     else:
-        typer.echo(f"可释放 {human_bytes(total)}。这是预览；加 --yes 才会真正删除。")
+        typer.echo(t(f"可释放 {human_bytes(total)}。这是预览；加 --yes 才会真正删除。",
+                     f"Can free {human_bytes(total)}. This is a preview; add --yes to actually delete."))

@@ -9,6 +9,7 @@ from dataclasses import dataclass
 from urllib.parse import parse_qs, urljoin, urlparse
 
 from bili2nb.errors import Bili2nbError
+from bili2nb.i18n import t
 
 ALLOWED_HOSTS = {"www.bilibili.com", "bilibili.com", "m.bilibili.com"}
 SHORT_HOSTS = {"b23.tv"}
@@ -52,11 +53,11 @@ def _invalid(msg: str) -> Bili2nbError:
 def _basic_checks(url: str):
     u = urlparse(url.strip())
     if u.scheme not in ("http", "https"):
-        raise _invalid("只支持 http/https 链接。")
+        raise _invalid(t("只支持 http/https 链接。", "Only http/https links are supported."))
     if u.username or u.password:
-        raise _invalid("链接不能包含用户名/密码。")
+        raise _invalid(t("链接不能包含用户名/密码。", "The link must not contain a username or password."))
     if u.port not in (None, 80, 443):
-        raise _invalid("不允许自定义端口。")
+        raise _invalid(t("不允许自定义端口。", "Custom ports are not allowed."))
     return u
 
 
@@ -69,7 +70,7 @@ def resolve_short(url: str, max_hops: int = 3, timeout: float = 10.0) -> str:
         if host in ALLOWED_HOSTS:
             return cur
         if host not in SHORT_HOSTS:
-            raise _invalid(f"短链跳转到了不受信任的主机: {host}")
+            raise _invalid(t(f"短链跳转到了不受信任的主机: {host}", f"The short link redirected to an untrusted host: {host}"))
         path = (u.path or "/") + (f"?{u.query}" if u.query else "")
         conn = http.client.HTTPSConnection(host, timeout=timeout)
         try:
@@ -77,16 +78,16 @@ def resolve_short(url: str, max_hops: int = 3, timeout: float = 10.0) -> str:
             resp = conn.getresponse()
             status, loc = resp.status, resp.getheader("Location")
         except OSError as exc:
-            raise Bili2nbError("NETWORK_ERROR", "解析 b23.tv 短链失败（网络）。") from exc
+            raise Bili2nbError("NETWORK_ERROR", t("解析 b23.tv 短链失败（网络）。", "Could not resolve the b23.tv short link (network).")) from exc
         finally:
             conn.close()
         if status not in (301, 302, 303, 307, 308) or not loc:
-            raise _invalid(f"b23.tv 短链无法解析 (HTTP {status})。")
+            raise _invalid(t(f"b23.tv 短链无法解析 (HTTP {status})。", f"The b23.tv short link could not be resolved (HTTP {status})."))
         cur = urljoin(cur, loc)
     u = _basic_checks(cur)
     if (u.hostname or "").lower() in ALLOWED_HOSTS:
         return cur
-    raise _invalid("b23.tv 短链跳转次数过多。")
+    raise _invalid(t("b23.tv 短链跳转次数过多。", "The b23.tv short link redirected too many times."))
 
 
 def parse_url(url: str, resolver: Callable[[str], str] = resolve_short) -> VideoRef:
@@ -96,17 +97,17 @@ def parse_url(url: str, resolver: Callable[[str], str] = resolve_short) -> Video
         u = _basic_checks(resolver(url))
         host = (u.hostname or "").lower()
     if host not in ALLOWED_HOSTS:
-        raise _invalid("仅支持 bilibili.com 与 b23.tv 的视频链接。")
+        raise _invalid(t("仅支持 bilibili.com 与 b23.tv 的视频链接。", "Only video links on bilibili.com and b23.tv are supported."))
     m = _VIDEO_PATH.match(u.path)
     if not m:
-        raise _invalid("不是单个视频链接（需要 /video/BV...）。")
+        raise _invalid(t("不是单个视频链接（需要 /video/BV...）。", "Not a single-video link (expected /video/BV...)."))
     vid = m.group(1)
     vid = "BV" + vid[2:] if vid[:2].lower() == "bv" else vid.lower()
     part = None
     p = parse_qs(u.query).get("p")
     if p:
         if not p[0].isdigit() or int(p[0]) < 1:
-            raise _invalid("分 P 参数 p 必须是正整数。")
+            raise _invalid(t("分 P 参数 p 必须是正整数。", "The part parameter p must be a positive integer."))
         part = int(p[0])
     return VideoRef(video_id=vid, part=part)
 

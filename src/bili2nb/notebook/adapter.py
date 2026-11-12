@@ -17,6 +17,7 @@ from pathlib import Path
 from typing import Any, TypeVar
 
 from bili2nb.errors import Bili2nbError
+from bili2nb.i18n import t as tr
 from bili2nb.notebook import sdk_compat
 
 T = TypeVar("T")
@@ -32,8 +33,8 @@ def notebook_url(notebook_id: str) -> str:
 
 def make_title(video_title: str) -> str:
     t = " ".join((video_title or "").split()) or "Untitled"
-    t = f"B站｜{t}"
-    return t if len(t) <= MAX_TITLE_LEN else t[: MAX_TITLE_LEN - 1] + "…"
+    title = f"{tr('B站｜', 'Bilibili | ')}{t}"
+    return title if len(title) <= MAX_TITLE_LEN else title[: MAX_TITLE_LEN - 1] + "…"
 
 
 @dataclass(frozen=True)
@@ -122,18 +123,19 @@ def map_sdk_error(exc: BaseException, *, default: str) -> Bili2nbError:
     if isinstance(exc, (nl.AuthError, nl.AuthExtractionError, FileNotFoundError)):
         return Bili2nbError(
             "AUTH_REQUIRED",
-            "NotebookLM 未登录或会话已失效。请运行: bili2nb auth login",
+            tr("NotebookLM 未登录或会话已失效。请运行: bili2nb auth login",
+               "Not signed in to NotebookLM, or the session has expired. Run: bili2nb auth login"),
             detail=name,
         )
     if isinstance(exc, nl.RateLimitError):
-        return Bili2nbError("RATE_LIMITED", "NotebookLM 限流，请稍后重试。", detail=name)
+        return Bili2nbError("RATE_LIMITED", tr("NotebookLM 限流，请稍后重试。", "NotebookLM is rate-limiting requests. Try again later."), detail=name)
     if isinstance(exc, (nl.SourceTimeoutError, nl.WaitTimeoutError)):
-        return Bili2nbError("SOURCE_NOT_READY", "等待来源处理完成超时。", detail=name)
+        return Bili2nbError("SOURCE_NOT_READY", tr("等待来源处理完成超时。", "Timed out waiting for the source to finish processing."), detail=name)
     if isinstance(exc, nl.SourceProcessingError):
-        return Bili2nbError("SOURCE_NOT_READY", "NotebookLM 报告来源处理失败。", detail=name)
+        return Bili2nbError("SOURCE_NOT_READY", tr("NotebookLM 报告来源处理失败。", "NotebookLM reported that source processing failed."), detail=name)
     if isinstance(exc, (*net_errors(), OSError)):
-        return Bili2nbError("NETWORK_ERROR", "网络或服务端错误。", detail=name)
-    return Bili2nbError(default, f"NotebookLM 调用失败 ({name})", detail=name)
+        return Bili2nbError("NETWORK_ERROR", tr("网络或服务端错误。", "Network or server error."), detail=name)
+    return Bili2nbError(default, tr(f"NotebookLM 调用失败 ({name})", f"NotebookLM call failed ({name})"), detail=name)
 
 
 class NotebookAdapter:
@@ -236,8 +238,11 @@ class NotebookAdapter:
                     await asyncio.sleep(3.0)
                 raise Bili2nbError(
                     "NOTEBOOK_CREATE_FAILED",
-                    "创建笔记本时连接中断，且未发现新笔记本。为避免重复建本不会自动重试；"
-                    "请先在 NotebookLM 确认没有同名新笔记本，再用 retry 重试。",
+                    tr("创建笔记本时连接中断，且未发现新笔记本。为避免重复建本不会自动重试；"
+                       "请先在 NotebookLM 确认没有同名新笔记本，再用 retry 重试。",
+                       "The connection dropped while creating the notebook and no new notebook was found. "
+                       "To avoid creating duplicates it is not retried automatically; first check in NotebookLM "
+                       "that there is no new notebook with the same name, then use retry."),
                     detail=type(exc).__name__,
                 ) from exc
 
@@ -318,18 +323,22 @@ class NotebookAdapter:
                 if failed:
                     raise Bili2nbError(
                         "UPLOAD_FAILED",
-                        "上传未完成（服务端断开连接，留下未能清理的未完成来源）。已避免重复上传；请使用 retry 重试。",
+                        tr("上传未完成（服务端断开连接，留下未能清理的未完成来源）。已避免重复上传；请使用 retry 重试。",
+                           "The upload did not finish (the server dropped the connection and left unfinished sources "
+                           "that could not be cleaned up). Duplicate uploads were avoided; use retry."),
                         detail=f"{type(exc).__name__} orphan_source_ids={','.join(sorted(failed))}",
                         extra={"orphan_source_ids": sorted(failed)},
                     ) from exc
                 if evidence:
                     raise Bili2nbError(
-                        "NETWORK_ERROR", "上传时连接中断；已清理该次留下的未完成来源，可安全重试。",
+                        "NETWORK_ERROR", tr("上传时连接中断；已清理该次留下的未完成来源，可安全重试。",
+                                        "The connection dropped during upload; the unfinished sources it left were cleaned up, so retrying is safe."),
                         detail=f"{type(exc).__name__} orphan_deleted={','.join(sorted(evidence))}",
                     ) from exc
                 # Nothing of ours landed on the server: repeating is safe -> retryable code.
                 raise Bili2nbError(
-                    "NETWORK_ERROR", "上传时连接中断，云端未收到该文件（可安全重试）。",
+                    "NETWORK_ERROR", tr("上传时连接中断，云端未收到该文件（可安全重试）。",
+                                    "The connection dropped during upload and the cloud did not receive the file (safe to retry)."),
                     detail=type(exc).__name__,
                 ) from exc
             # Live: each upload leaves an extra stuck registration (same name) behind. It is ours
@@ -460,5 +469,5 @@ class NotebookAdapter:
 
         info = self._run(op, default="SOURCE_NOT_READY")
         if info.status != "READY":
-            raise Bili2nbError("SOURCE_NOT_READY", f"来源状态为 {info.status}，不是 READY。")
+            raise Bili2nbError("SOURCE_NOT_READY", tr(f"来源状态为 {info.status}，不是 READY。", f"Source status is {info.status}, not READY."))
         return info

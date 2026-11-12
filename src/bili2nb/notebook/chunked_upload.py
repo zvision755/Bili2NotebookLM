@@ -19,6 +19,7 @@ from dataclasses import dataclass
 from typing import IO
 
 from bili2nb.errors import Bili2nbError
+from bili2nb.i18n import t
 
 CHUNK_SIZE = 2 * 1024 * 1024  # <= the largest single body observed to land server-side
 MAX_CHUNK_ATTEMPTS = 4  # per chunk; bounded, never an infinite loop
@@ -91,14 +92,14 @@ async def upload_in_chunks(
             await on_progress(offset, total)
         data = await read_at(offset)
         if not data:
-            raise Bili2nbError("MEDIA_ERROR", "读取待上传文件时提前遇到文件结尾。")
+            raise Bili2nbError("MEDIA_ERROR", t("读取待上传文件时提前遇到文件结尾。", "Reached the end of the file too early while reading it for upload."))
     if on_progress is not None:
         await on_progress(total, total)
 
 
 def _require_ok(reply: ChunkReply) -> None:
     if not (200 <= reply.status_code < 300):
-        raise Bili2nbError("UPLOAD_FAILED", f"上传服务返回 HTTP {reply.status_code}。")
+        raise Bili2nbError("UPLOAD_FAILED", t(f"上传服务返回 HTTP {reply.status_code}。", f"The upload service returned HTTP {reply.status_code}."))
 
 
 # --------------------------------------------------------------------------- SDK glue
@@ -116,8 +117,10 @@ def install_chunked_upload(client, *, chunk_size: int = CHUNK_SIZE) -> None:
     if pipeline is None or missing:
         raise Bili2nbError(
             "SDK_INCOMPATIBLE",
-            "NotebookLM SDK 的上传管线结构与本工具验证过的不一致，已在发送任何文件之前停止"
-            "（不会退回不可靠的单请求上传）。",
+            t("NotebookLM SDK 的上传管线结构与本工具验证过的不一致，已在发送任何文件之前停止"
+              "（不会退回不可靠的单请求上传）。",
+              "The NotebookLM SDK's upload pipeline differs from the one this tool was verified against; "
+              "stopped before sending any file (it will not fall back to the unreliable single-request upload)."),
             detail="missing: " + (", ".join(missing) if pipeline is not None else "client.sources._uploader"),
         )
     import httpx

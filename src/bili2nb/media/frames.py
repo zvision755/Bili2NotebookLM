@@ -20,6 +20,7 @@ import numpy as np
 
 from bili2nb.config import MAX_FRAMES
 from bili2nb.errors import Bili2nbError
+from bili2nb.i18n import t as tr
 
 THUMB = (160, 90)
 PIX_DIFF = 25  # per-pixel gray difference counted as "changed"
@@ -171,7 +172,7 @@ def select_frames(
         raise Bili2nbError("INTERNAL", f"bad frames mode: {mode}")
     cap = cv2.VideoCapture(str(video))
     if not cap.isOpened():
-        raise Bili2nbError("MEDIA_ERROR", "无法解码视频流（OpenCV 打不开）。")
+        raise Bili2nbError("MEDIA_ERROR", tr("无法解码视频流（OpenCV 打不开）。", "Cannot decode the video stream (OpenCV could not open it)."))
     res = FrameResult(method=mode)
     try:
         step = step or (2.0 if duration <= 1800 else 3.0)
@@ -181,7 +182,8 @@ def select_frames(
                 times = _scene_times(video, duration)
             except Exception as exc:  # noqa: BLE001 - fall back, never pretend "no visuals"
                 res.warnings.append(
-                    f"SceneDetect 失败 ({type(exc).__name__})，已回退为定时取帧（每 30 秒）。"
+                    tr(f"SceneDetect 失败 ({type(exc).__name__})，已回退为定时取帧（每 30 秒）。",
+                       f"SceneDetect failed ({type(exc).__name__}); fell back to timed frames (every 30 s).")
                 )
                 res.method = "timed-fallback"
                 times = timed_times(duration, 30.0)
@@ -192,13 +194,14 @@ def select_frames(
         else:
             samples = sample_timeline(cap, duration, step)
             if not samples:
-                raise Bili2nbError("MEDIA_ERROR", "视频流没有可读取的帧。")
+                raise Bili2nbError("MEDIA_ERROR", tr("视频流没有可读取的帧。", "The video stream has no readable frames."))
             reps = pick_slides(samples)
             times = [t for t, _ in reps]
             need = max(3, int(duration // 120))
             if mode == "auto" and len(reps) < need:
                 res.warnings.append(
-                    f"画面变化很少（幻灯片检测到 {len(reps)} 张），已补充定时取帧。"
+                    tr(f"画面变化很少（幻灯片检测到 {len(reps)} 张），已补充定时取帧。",
+                       f"The picture barely changes (slide detection found {len(reps)}); added timed frames.")
                 )
                 res.method = "auto+timed"
                 times = sorted(set(times) | set(timed_times(duration, max(30.0, duration / 40))))
@@ -207,16 +210,17 @@ def select_frames(
             keep_t = {t for t, _ in kept}
             chosen = [(t, img) for t, img, _ in cands if t in keep_t]
         if len(chosen) > MAX_FRAMES:
-            res.warnings.append(f"候选帧 {len(chosen)} 超过上限 {MAX_FRAMES}，已均匀抽稀。")
+            res.warnings.append(tr(f"候选帧 {len(chosen)} 超过上限 {MAX_FRAMES}，已均匀抽稀。",
+                                   f"{len(chosen)} candidate frames exceed the limit of {MAX_FRAMES}; thinned evenly."))
             chosen = _thin(chosen, MAX_FRAMES)
         if not chosen:
-            res.visual_skipped = "未找到有意义的画面（全黑/纯色/无法读取）。"
+            res.visual_skipped = tr("未找到有意义的画面（全黑/纯色/无法读取）。", "No meaningful frames found (all black, solid colour or unreadable).")
             return res
         frames_dir.mkdir(parents=True, exist_ok=True)
         for i, (t, img) in enumerate(chosen, 1):
             p = frames_dir / f"frame_{i:04d}.jpg"
             if not cv2.imwrite(str(p), img, [cv2.IMWRITE_JPEG_QUALITY, JPEG_QUALITY]):
-                raise Bili2nbError("MEDIA_ERROR", "写入截图失败。")
+                raise Bili2nbError("MEDIA_ERROR", tr("写入截图失败。", "Failed to write the screenshot."))
             res.frames.append(Frame(t=float(t), path=p))
         return res
     finally:

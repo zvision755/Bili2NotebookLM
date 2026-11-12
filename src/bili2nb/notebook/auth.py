@@ -28,6 +28,7 @@ from collections.abc import Callable
 from pathlib import Path
 
 from bili2nb.errors import Bili2nbError
+from bili2nb.i18n import t
 
 BROWSERS = ("chromium", "chrome", "msedge")
 CHROMIUM_DOWNLOAD_MB = 170  # approximate; shown to the user before the one-time download
@@ -107,14 +108,18 @@ def _say(msg: str) -> None:
 
 
 def _alternatives() -> str:
-    return "推荐：安装 Chrome 或 Edge 后重新运行 `bili2nb auth login`（会自动使用系统浏览器，无需下载内核）。"
+    return t("推荐：安装 Chrome 或 Edge 后重新运行 `bili2nb auth login`（会自动使用系统浏览器，无需下载内核）。",
+             "Recommended: install Chrome or Edge, then run `bili2nb auth login` again "
+             "(it uses the system browser automatically; no browser download needed).")
 
 
 def install_chromium() -> None:
     """One-time Chromium download with visible progress. Re-running resumes/retries safely."""
     _say(
-        f"正在下载浏览器组件 Chromium（约 {CHROMIUM_DOWNLOAD_MB} MB，只下载一次）。\n"
-        "它存放在 Playwright 的用户级缓存目录，不会改动你已有的 Chrome / Edge / Safari 及其设置。"
+        t(f"正在下载浏览器组件 Chromium（约 {CHROMIUM_DOWNLOAD_MB} MB，只下载一次）。\n"
+          "它存放在 Playwright 的用户级缓存目录，不会改动你已有的 Chrome / Edge / Safari 及其设置。",
+          f"Downloading the Chromium browser component (about {CHROMIUM_DOWNLOAD_MB} MB, one time only).\n"
+          "It is stored in Playwright's per-user cache and does not touch your existing Chrome / Edge / Safari or their settings.")
     )
     try:
         rc = _run([sys.executable, "-m", "playwright", "install", "chromium"],
@@ -124,8 +129,11 @@ def install_chromium() -> None:
     if rc != 0:
         raise Bili2nbError(
             "AUTH_REQUIRED",
-            "Chromium 下载失败（多半是网络问题）。可直接重新运行 `bili2nb auth login --browser chromium` 重试；"
-            "若所在网络需要代理，请先设置环境变量 HTTPS_PROXY；" + _alternatives(),
+            t("Chromium 下载失败（多半是网络问题）。可直接重新运行 `bili2nb auth login --browser chromium` 重试；"
+              "若所在网络需要代理，请先设置环境变量 HTTPS_PROXY；",
+              "The Chromium download failed (most likely a network problem). Run "
+              "`bili2nb auth login --browser chromium` again to retry; "
+              "if your network needs a proxy, set the HTTPS_PROXY environment variable first. ") + _alternatives(),
             detail=f"playwright install chromium exit {rc}",
             extra={"reason": "browser_download_failed"},
         )
@@ -239,8 +247,11 @@ class ProfileSwap:
         if not ok:
             raise Bili2nbError(
                 "AUTH_REQUIRED",
-                "登录用的浏览器目录不是普通目录（是符号链接或位置异常），为安全起见没有改动任何东西。"
-                "请检查 ~/.notebooklm/profiles 下的 browser_profile，或联系维护者。",
+                t("登录用的浏览器目录不是普通目录（是符号链接或位置异常），为安全起见没有改动任何东西。"
+                  "请检查 ~/.notebooklm/profiles 下的 browser_profile，或联系维护者。",
+                  "The browser folder used for sign-in is not a regular directory (a symlink or an odd location), "
+                  "so nothing was changed, for safety. Check browser_profile under ~/.notebooklm/profiles, "
+                  "or contact the maintainer."),
                 extra={"reason": "unsafe_browser_profile"},
             )
 
@@ -283,13 +294,17 @@ class ProfileSwap:
 
 
 def _incomplete_error(guard: StorageGuard, detail: str) -> Bili2nbError:
-    kept = ("原有登录状态保持不变。" if guard.existed
-            else "本次没有保存任何登录状态。")
+    kept = (t("原有登录状态保持不变。", "Your previous login is unchanged.") if guard.existed
+            else t("本次没有保存任何登录状态。", "No login was saved this time."))
     return Bili2nbError(
         "AUTH_REQUIRED",
-        f"登录没有完成（{detail}），{kept}"
-        "请重新运行 `bili2nb auth login`；登录页出现后请完成登录，并等待 NotebookLM 首页完整显示，"
-        "不要手动关闭窗口。若窗口自己关了，先退出所有 Chrome / Edge 窗口再试。" + _alternatives(),
+        t(f"登录没有完成（{detail}），{kept}"
+          "请重新运行 `bili2nb auth login`；登录页出现后请完成登录，并等待 NotebookLM 首页完整显示，"
+          "不要手动关闭窗口。若窗口自己关了，先退出所有 Chrome / Edge 窗口再试。",
+          f"Sign-in did not complete ({detail}). {kept} "
+          "Run `bili2nb auth login` again; when the sign-in page appears, finish signing in and wait until the "
+          "NotebookLM home page is fully shown, and do not close the window by hand. If the window closes by "
+          "itself, quit all Chrome / Edge windows first and retry. ") + _alternatives(),
         extra={"reason": "login_not_completed"},
     )
 
@@ -309,8 +324,10 @@ def run_login(browser: str | None = None, timeout_sec: int = 300) -> None:
         if browser is None:
             raise Bili2nbError(
                 "AUTH_REQUIRED",
-                f"没有找到 Chrome 或 Edge。请先安装其一；或明确指定 `--browser chromium` 下载 Playwright Chromium"
-                f"（约 {CHROMIUM_DOWNLOAD_MB} MB）。",
+                t(f"没有找到 Chrome 或 Edge。请先安装其一；或明确指定 `--browser chromium` 下载 Playwright Chromium"
+                  f"（约 {CHROMIUM_DOWNLOAD_MB} MB）。",
+                  "Chrome or Edge was not found. Install one of them, or explicitly pass `--browser chromium` "
+                  f"to download Playwright Chromium (about {CHROMIUM_DOWNLOAD_MB} MB)."),
                 extra={"reason": "no_system_browser"},
             )
     if browser not in BROWSERS:
@@ -329,10 +346,12 @@ def run_login(browser: str | None = None, timeout_sec: int = 300) -> None:
         rc = _run(cmd).returncode  # inherits the terminal (interactive)
         if rc != 0:  # closed / launch failure / timeout
             raise _incomplete_error(
-                guard, f"exit {rc}：浏览器没能启动、被关闭，或在 {timeout_sec} 秒内没有完成 Google 登录")
+                guard, t(f"exit {rc}：浏览器没能启动、被关闭，或在 {timeout_sec} 秒内没有完成 Google 登录",
+                      f"exit {rc}: the browser did not start, was closed, or sign-in to Google was not finished within {timeout_sec} s"))
         missing = missing_cookies(guard.path)
         if missing:
-            raise _incomplete_error(guard, "没有拿到完整的登录 Cookie：缺少 " + "、".join(missing))
+            raise _incomplete_error(guard, t("没有拿到完整的登录 Cookie：缺少 " + "、".join(missing),
+                                             "the login cookies are incomplete; missing: " + ", ".join(missing)))
     except BaseException:  # incl. Ctrl-C: never leave a half-made login or profile behind
         try:
             guard.restore()
@@ -355,20 +374,26 @@ def login_with_fallback(
         run_login(browser, timeout_sec=timeout_sec)
         return
     msg = (
-        "没有找到系统浏览器（Chrome 或 Edge）。推荐先安装其中之一，然后重新运行 `bili2nb auth login`。\n"
-        f"也可以明确同意下载 Playwright Chromium（约 {CHROMIUM_DOWNLOAD_MB} MB，只下载一次）。"
+        t("没有找到系统浏览器（Chrome 或 Edge）。推荐先安装其中之一，然后重新运行 `bili2nb auth login`。\n"
+          f"也可以明确同意下载 Playwright Chromium（约 {CHROMIUM_DOWNLOAD_MB} MB，只下载一次）。",
+          "No system browser (Chrome or Edge) was found. Install one of them, then run `bili2nb auth login` again.\n"
+          f"Or explicitly agree to download Playwright Chromium (about {CHROMIUM_DOWNLOAD_MB} MB, one time only).")
     )
     if not interactive:
         raise Bili2nbError(
             "AUTH_REQUIRED",
-            msg.replace("\n", " ") + " 非交互模式不会自动下载；要下载请显式运行 "
-            "`bili2nb auth login --browser chromium`。",
+            msg.replace("\n", " ") + t(" 非交互模式不会自动下载；要下载请显式运行 "
+                                      "`bili2nb auth login --browser chromium`。",
+                                      " Non-interactive mode never downloads automatically; to download, run "
+                                      "`bili2nb auth login --browser chromium` explicitly."),
             extra={"reason": "no_system_browser"},
         )
     _say(msg)
-    if not confirm(f"现在下载 Playwright Chromium（约 {CHROMIUM_DOWNLOAD_MB} MB）并用它登录？"):
+    if not confirm(t(f"现在下载 Playwright Chromium（约 {CHROMIUM_DOWNLOAD_MB} MB）并用它登录？",
+                     f"Download Playwright Chromium (about {CHROMIUM_DOWNLOAD_MB} MB) and sign in with it now?")):
         raise Bili2nbError(
-            "AUTH_REQUIRED", "已取消。请安装 Chrome 或 Edge 后重新运行 `bili2nb auth login`。",
+            "AUTH_REQUIRED", t("已取消。请安装 Chrome 或 Edge 后重新运行 `bili2nb auth login`。",
+                           "Cancelled. Install Chrome or Edge, then run `bili2nb auth login` again."),
             extra={"reason": "no_system_browser"},
         )
     run_login("chromium", timeout_sec=timeout_sec)

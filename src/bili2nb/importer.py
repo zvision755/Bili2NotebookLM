@@ -18,6 +18,7 @@ from bili2nb.bilibili import downloader as dl
 from bili2nb.bilibili.parser import VideoRef, parse_url
 from bili2nb.config import default_output_root
 from bili2nb.errors import Bili2nbError
+from bili2nb.i18n import t as tr
 from bili2nb.importer_multi import MultiPartMixin
 from bili2nb.jobs.db import COMPLETED, FAILED, INTERRUPTED, RUNNING, Job, JobStore
 from bili2nb.notebook.adapter import make_title, notebook_url
@@ -30,9 +31,9 @@ def _stderr(msg: str) -> None:
 
 
 def source_title(kind: str, video_title: str) -> str:
-    prefix = "音频" if kind == "audio" else "关键帧PDF"
-    t = f"{prefix}｜{video_title}"
-    return t if len(t) <= 100 else t[:99] + "…"
+    prefix = tr("音频", "Audio") if kind == "audio" else tr("关键帧PDF", "Keyframe PDF")
+    title = f"{prefix}{tr('｜', ' | ')}{video_title}"
+    return title if len(title) <= 100 else title[:99] + "…"
 
 
 class Importer(MultiPartMixin):
@@ -69,7 +70,7 @@ class Importer(MultiPartMixin):
 
     def _preflight(self) -> None:
         """Verify the NotebookLM session BEFORE any media is downloaded."""
-        self.log("预检 NotebookLM 登录…")
+        self.log(tr("预检 NotebookLM 登录…", "Checking the NotebookLM login…"))
         self._backoff(self.adapter.check_auth, "auth check")
 
     def _extra(self, job: Job) -> dict:
@@ -113,7 +114,7 @@ class Importer(MultiPartMixin):
             self.log(w)
         mode = "none" if audio_only else frames_mode
         self._preflight()
-        self.log(f"解析视频信息: {ref.url}")
+        self.log(tr(f"解析视频信息: {ref.url}", f"Reading video info: {ref.url}"))
         infos = self._plan_fn(ref) if chosen is None else self._plan_fn(ref, selection=chosen)
         if len(infos) > 1:  # several parts (no ?p=): one notebook for ALL of them
             return self._run_multi(
@@ -121,21 +122,26 @@ class Importer(MultiPartMixin):
                 output=output, keep_files=keep_files, force_new=force_new, merge_sources=merge_sources,
                 source_limit=source_limit)
         if source_limit is not None:
-            self.log("提示：只导入 1 个分 P，--source-limit 无意义，已忽略。")
+            self.log(tr("提示：只导入 1 个分 P，--source-limit 无意义，已忽略。",
+                        "Note: only 1 part is being imported, so --source-limit has no effect and was ignored."))
         if merge_sources:
-            self.log("提示：只导入 1 个分 P，--merge-sources 无意义，已忽略。")
+            self.log(tr("提示：只导入 1 个分 P，--merge-sources 无意义，已忽略。",
+                        "Note: only 1 part is being imported, so --merge-sources has no effect and was ignored."))
         info = infos[0]
         account = self.adapter.account_key
         existing = self.store.find_active(info.video_key, account, mode)
         if existing and not force_new:
             if existing.status == COMPLETED:
                 if self._notebook_alive(existing):
-                    self.log(f"该视频已导入过（任务 {existing.job_id}），返回原笔记本，不重复创建。")
+                    self.log(tr(f"该视频已导入过（任务 {existing.job_id}），返回原笔记本，不重复创建。",
+                                f"This video was already imported (job {existing.job_id}); returning the existing notebook."))
                     return self.result(existing, reused=True)
-                self.log("原笔记本已不存在（可能被删除），将创建新任务。")
+                self.log(tr("原笔记本已不存在（可能被删除），将创建新任务。",
+                            "The original notebook no longer exists (it may have been deleted); creating a new job."))
                 self.store.supersede(existing.job_id)
             else:
-                self.log(f"发现未完成任务 {existing.job_id}（{existing.status}/{existing.stage}），继续。")
+                self.log(tr(f"发现未完成任务 {existing.job_id}（{existing.status}/{existing.stage}），继续。",
+                            f"Found unfinished job {existing.job_id} ({existing.status}/{existing.stage}); resuming."))
                 return self._execute(existing, info)
         elif existing:
             self.store.supersede(existing.job_id)
@@ -145,15 +151,15 @@ class Importer(MultiPartMixin):
                      "output": output, "keep_files": keep_files},
             video_id=info.video_id, video_title=info.title, duration_sec=info.duration,
         )
-        self.log(f"新建任务 {job.job_id}")
+        self.log(tr(f"新建任务 {job.job_id}", f"New job {job.job_id}"))
         return self._execute(job, info)
 
     def retry(self, job_id: str) -> dict:
         job = self.store.get(job_id)
         if job is None:
-            raise Bili2nbError("JOB_NOT_FOUND", f"找不到任务 {job_id}。用 `bili2nb jobs` 查看。")
+            raise Bili2nbError("JOB_NOT_FOUND", tr(f"找不到任务 {job_id}。用 `bili2nb jobs` 查看。", f"Job {job_id} not found. Run `bili2nb jobs` to list jobs."))
         if job.status == COMPLETED:
-            self.log("任务已完成，无需重试。")
+            self.log(tr("任务已完成，无需重试。", "This job is already complete; nothing to retry."))
             return self.result(job, reused=True)
         self._preflight()
         return self._execute(job, None)
@@ -182,7 +188,8 @@ class Importer(MultiPartMixin):
         except KeyboardInterrupt:
             job = self.store.update(job.job_id, status=INTERRUPTED)
             raise Bili2nbError(
-                "INTERRUPTED", f"已中断。进度已保存，可继续: bili2nb retry {job.job_id}",
+                "INTERRUPTED", tr(f"已中断。进度已保存，可继续: bili2nb retry {job.job_id}",
+                                  f"Interrupted. Progress is saved; resume with: bili2nb retry {job.job_id}"),
                 extra=self._extra(self.store.get(job.job_id)),  # type: ignore[arg-type]
             ) from None
         except Bili2nbError as e:
@@ -193,8 +200,10 @@ class Importer(MultiPartMixin):
             raise
         except Exception as exc:
             cur = self.store.update(job.job_id, status=FAILED, error_code="INTERNAL",
-                                    error_message=f"未预期错误 ({type(exc).__name__})")
-            raise Bili2nbError("INTERNAL", f"未预期错误 ({type(exc).__name__})",
+                                    error_message=tr(f"未预期错误 ({type(exc).__name__})",
+                                                            f"Unexpected error ({type(exc).__name__})"))
+            raise Bili2nbError("INTERNAL", tr(f"未预期错误 ({type(exc).__name__})",
+                                              f"Unexpected error ({type(exc).__name__})"),
                                extra=self._extra(cur)) from exc
 
     def _stage_convert(self, job: Job, info: dl.VideoInfo | None) -> Job:
@@ -206,7 +215,7 @@ class Importer(MultiPartMixin):
         )
         if not needed:
             return job
-        self.log("阶段 1/4：转换素材（音频 + 关键帧 PDF）")
+        self.log(tr("阶段 1/4：转换素材（音频 + 关键帧 PDF）", "Step 1/4: preparing media (audio + keyframe PDF)"))
         t0 = time.monotonic()
         out_root = Path(opts["output"]).expanduser() if opts.get("output") else default_output_root()
         run = self._convert or pipeline.convert
@@ -222,7 +231,8 @@ class Importer(MultiPartMixin):
             job = self._add_warning(job, w)
         if self.kinds(job) == ["audio"]:
             reason = job.visual.get("reason", "")
-            job = self._add_warning(job, f"仅有音频一个来源（{job.visual.get('status')}: {reason}）。")
+            job = self._add_warning(job, tr(f"仅有音频一个来源（{job.visual.get('status')}: {reason}）。",
+                                            f"Audio is the only source ({job.visual.get('status')}: {reason})."))
         return self._tick(job, "convert", t0)
 
     def _stage_notebook(self, job: Job) -> Job:
@@ -231,14 +241,16 @@ class Importer(MultiPartMixin):
             if not self._backoff(lambda: self.adapter.notebook_exists(job.notebook_id), "notebook check"):
                 raise Bili2nbError(
                     "NOTEBOOK_CREATE_FAILED",
-                    "任务记录的笔记本已不存在（可能已被删除）。如需重建请用 import --force-new。",
+                    tr("任务记录的笔记本已不存在（可能已被删除）。如需重建请用 import --force-new。",
+                       "The notebook recorded for this job no longer exists (it may have been deleted). "
+                       "To rebuild it, use import --force-new."),
                 )
             return job
-        self.log("阶段 2/4：创建新笔记本")
+        self.log(tr("阶段 2/4：创建新笔记本", "Step 2/4: creating a new notebook"))
         title = make_title(job.video_title or "")
         nb_id = self._backoff(lambda: self.adapter.create_notebook(title), "create notebook")
         job = self.store.update(job.job_id, notebook_id=nb_id, stage="notebook_created")  # checkpoint
-        self.log(f"  笔记本 {nb_id}")
+        self.log(tr(f"  笔记本 {nb_id}", f"  notebook {nb_id}"))
         return self._tick(job, "notebook", t0)
 
     def _record_orphans(self, job: Job) -> Job:
@@ -259,12 +271,12 @@ class Importer(MultiPartMixin):
             job = self.store.update(job.job_id, orphans=sorted(remaining))
         for kind in self.kinds(job):
             if kind in job.sources:
-                self.log(f"  {kind} 已上传（{job.sources[kind]}），跳过。")
+                self.log(tr(f"  {kind} 已上传（{job.sources[kind]}），跳过。", f"  {kind} already uploaded ({job.sources[kind]}); skipping."))
                 continue
             path = Path(job.audio_path if kind == "audio" else job.pdf_path)  # type: ignore[arg-type]
             if not path.is_file():
-                raise Bili2nbError("MEDIA_ERROR", f"待上传文件不存在: {path.name}。请重新运行 retry。")
-            self.log(f"阶段 3/4：上传 {kind}（{path.stat().st_size / 1e6:.1f} MB）")
+                raise Bili2nbError("MEDIA_ERROR", tr(f"待上传文件不存在: {path.name}。请重新运行 retry。", f"File to upload is missing: {path.name}. Run retry again."))
+            self.log(tr(f"阶段 3/4：上传 {kind}（{path.stat().st_size / 1e6:.1f} MB）", f"Step 3/4: uploading {kind} ({path.stat().st_size / 1e6:.1f} MB)"))
             title = source_title(kind, job.video_title or "")
             try:
                 sid = self._backoff(
@@ -284,7 +296,7 @@ class Importer(MultiPartMixin):
         t0 = time.monotonic()
         nb = job.notebook_id
         timeout = min(3600.0, max(600.0, (job.duration_sec or 0) * 0.5))
-        self.log("阶段 4/4：等待 NotebookLM 处理来源（READY）…")
+        self.log(tr("阶段 4/4：等待 NotebookLM 处理来源（READY）…", "Step 4/4: waiting for NotebookLM to process the sources (READY)…"))
         for kind, sid in list(job.sources.items()):
             if job.ready.get(kind):
                 continue
@@ -299,7 +311,8 @@ class Importer(MultiPartMixin):
                     self.store.update(job.job_id, sources=srcs)
                     raise Bili2nbError(
                         "SOURCE_NOT_READY",
-                        f"NotebookLM 处理 {kind} 失败；已清除该来源记录，retry 将重新上传它。",
+                        tr(f"NotebookLM 处理 {kind} 失败；已清除该来源记录，retry 将重新上传它。",
+                           f"NotebookLM failed to process the {kind} source; its record was cleared and retry will upload it again."),
                         detail=e.detail,
                     ) from e
                 raise
@@ -336,12 +349,13 @@ class Importer(MultiPartMixin):
         if not cleanup_mod.job_dirs(job):
             return self._set_cleanup(job, {"status": "skipped", **empty})
         if not self._cloud_holds_sources(job):
-            job = self._add_warning(job, "云端核对未通过，已保留本地文件（可稍后用 `bili2nb clean` 清理）。")
+            job = self._add_warning(job, tr("云端核对未通过，已保留本地文件（可稍后用 `bili2nb clean` 清理）。",
+                                            "Cloud check did not pass; local files were kept (clean them later with `bili2nb clean`)."))
             return self._set_cleanup(job, {"status": "failed_verify", **empty})
         try:
             res = cleanup_mod.cleanup_job_files(job, default_output_root())
         except Exception as exc:  # noqa: BLE001 - a cleanup problem must never fail a finished import
-            job = self._add_warning(job, f"本地清理出错（已忽略）：{type(exc).__name__}")
+            job = self._add_warning(job, tr(f"本地清理出错（已忽略）：{type(exc).__name__}", f"Local cleanup failed (ignored): {type(exc).__name__}"))
             return self._set_cleanup(job, {"status": "skipped", **empty})
         for w in res.pop("warnings"):
             job = self._add_warning(job, w)
@@ -349,7 +363,7 @@ class Importer(MultiPartMixin):
         job = self._set_cleanup(job, res)
         if res["status"] == "done":
             job = self.store.update(job.job_id, files_cleaned=True)
-            self.log(f"本地文件已清理，释放 {human_bytes(res['freed_bytes'])}。")
+            self.log(tr(f"本地文件已清理，释放 {human_bytes(res['freed_bytes'])}。", f"Local files removed, freed {human_bytes(res['freed_bytes'])}."))
         return job
 
     # ------------------------------------------------------------ output

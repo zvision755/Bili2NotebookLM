@@ -17,6 +17,7 @@ import re
 from dataclasses import dataclass
 
 from bili2nb.errors import Bili2nbError
+from bili2nb.i18n import t as tr
 
 MB = 1024 * 1024
 GROUP_MAX_BYTES = 190 * MB  # merged files stay well under NotebookLM's 200 MB per-file limit
@@ -42,7 +43,8 @@ def parse_source_limit(value) -> int | None:
         return None
     text = str(value).strip()
     if isinstance(value, bool) or not re.fullmatch(r"\d+", text) or int(text) < 2:
-        raise Bili2nbError("INVALID_URL", f"--source-limit {value!s} 无效：需要不小于 2 的整数（例如 --source-limit 50）。")
+        raise Bili2nbError("INVALID_URL", tr(f"--source-limit {value!s} 无效：需要不小于 2 的整数（例如 --source-limit 50）。",
+                f"--source-limit {value!s} is invalid: use an integer of at least 2 (e.g. --source-limit 50)."))
     return int(text)
 
 
@@ -53,13 +55,20 @@ def _clip(prefix: str, title: str, suffix: str) -> str:
 
 
 def part_source_title(part: int, title: str, kind: str) -> str:
-    return _clip(f"P{part:02d}｜", title, "｜音频" if kind == "audio" else "｜关键帧PDF")
+    sep = tr("｜", " | ")
+    return _clip(f"P{part:02d}{sep}", title, sep + _kind_label(kind))
+
+
+def _kind_label(kind: str) -> str:
+    if kind == "audio":
+        return tr("音频", "Audio")
+    return tr("关键帧PDF", "Keyframe PDF")
 
 
 def legacy_source_title(kind: str, video_title: str) -> str:
-    prefix = "音频" if kind == "audio" else "关键帧PDF"
-    t = f"{prefix}｜{video_title}"
-    return t if len(t) <= _TITLE_MAX else t[: _TITLE_MAX - 1] + "…"
+    prefix = _kind_label(kind)
+    title = f"{prefix}{tr('｜', ' | ')}{video_title}"
+    return title if len(title) <= _TITLE_MAX else title[: _TITLE_MAX - 1] + "…"
 
 
 _LABEL_MAX = 40
@@ -87,7 +96,8 @@ def _group_label(parts: list[int]) -> str:
     full = _range(parts)
     if len(full) <= _LABEL_MAX:
         return full
-    return f"P{parts[0]:02d}…P{parts[-1]:02d}（共{len(parts)}个分P）"
+    return tr(f"P{parts[0]:02d}…P{parts[-1]:02d}（共{len(parts)}个分P）",
+              f"P{parts[0]:02d}…P{parts[-1]:02d} ({len(parts)} parts)")
 
 
 def _pack(sized: list[tuple[int, int]], max_bytes: int) -> list[list[int]]:
@@ -156,9 +166,13 @@ def _aligned_plan(parts: list[PartFiles], limit: int, max_bytes: int) -> tuple[l
 def _infeasible(needed: int, limit: int, parts: list[PartFiles], audio: int, pdf: int) -> Bili2nbError:
     return Bili2nbError(
         "UPLOAD_PLAN_INFEASIBLE",
-        f"这 {len(parts)} 个分 P 即使合并也需要至少 {needed} 个来源，超过账号的单笔记本来源上限 {limit}"
-        f"（音频合计 {audio / MB:.0f} MB，PDF 合计 {pdf / MB:.0f} MB，单文件上限 200 MB）。"
-        "尚未创建任何 NotebookLM 笔记本。请用 --part 缩小范围（如 --part 1-20），或使用来源额度更高的账号。",
+        tr(f"这 {len(parts)} 个分 P 即使合并也需要至少 {needed} 个来源，超过账号的单笔记本来源上限 {limit}"
+           f"（音频合计 {audio / MB:.0f} MB，PDF 合计 {pdf / MB:.0f} MB，单文件上限 200 MB）。"
+           "尚未创建任何 NotebookLM 笔记本。请用 --part 缩小范围（如 --part 1-20），或使用来源额度更高的账号。",
+           f"Even merged, these {len(parts)} parts need at least {needed} sources, more than the account's "
+           f"per-notebook limit of {limit} (audio total {audio / MB:.0f} MB, PDF total {pdf / MB:.0f} MB, "
+           "200 MB per file). No NotebookLM notebook was created. Narrow the range with --part "
+           "(e.g. --part 1-20) or use an account with a higher source limit."),
         extra={"needed_sources": needed, "source_limit": limit, "part_count": len(parts),
                "audio_total_bytes": audio, "pdf_total_bytes": pdf},
     )
@@ -199,8 +213,8 @@ def plan_uploads(
 
     by_part = {p.part: p for p in parts}
     kinds = (
-        ("audio", lambda p: p.audio_path, lambda p: p.audio_bytes, "音频"),
-        ("pdf", lambda p: p.pdf_path, lambda p: p.pdf_bytes, "关键帧PDF"),
+        ("audio", lambda p: p.audio_path, lambda p: p.audio_bytes, _kind_label("audio")),
+        ("pdf", lambda p: p.pdf_path, lambda p: p.pdf_bytes, _kind_label("pdf")),
     )
     # chosen[kind] = [(group index, member parts that HAVE this kind)]; the index orders items group by group
     chosen: dict[str, list[tuple[int, list[int]]]] = {}
@@ -251,8 +265,12 @@ def estimate_feasibility(durations: list[float], *, limit: int, group_max: int |
     if min_audio_sources > limit:
         raise Bili2nbError(
             "UPLOAD_PLAN_INFEASIBLE",
-            f"{len(durations)} 个分 P 共 {sum(durations) / 3600:.0f} 小时，音频至少需要 {min_audio_sources} 个来源"
-            f"（单文件 200 MB 上限），超过账号上限 {limit}。尚未下载或创建任何内容。"
-            "请用 --part 缩小范围（如 --part 1-20），或使用来源额度更高的账号。",
+            tr(f"{len(durations)} 个分 P 共 {sum(durations) / 3600:.0f} 小时，音频至少需要 {min_audio_sources} 个来源"
+               f"（单文件 200 MB 上限），超过账号上限 {limit}。尚未下载或创建任何内容。"
+               "请用 --part 缩小范围（如 --part 1-20），或使用来源额度更高的账号。",
+               f"These {len(durations)} parts total {sum(durations) / 3600:.0f} hours; the audio alone needs at least "
+               f"{min_audio_sources} sources (200 MB per file), more than the account limit of {limit}. "
+               "Nothing was downloaded or created. Narrow the range with --part (e.g. --part 1-20) "
+               "or use an account with a higher source limit."),
             extra={"needed_sources": min_audio_sources, "source_limit": limit, "part_count": len(durations)},
         )

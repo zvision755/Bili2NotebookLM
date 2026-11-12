@@ -17,6 +17,7 @@ import os
 from importlib import metadata
 
 from bili2nb.errors import Bili2nbError
+from bili2nb.i18n import t
 
 PINNED_SDK = "0.8.6"  # the only version verified live (see docs/TEST_REPORT.md)
 
@@ -53,7 +54,7 @@ def _installed_version() -> str:
     try:
         return metadata.version("notebooklm-py")
     except metadata.PackageNotFoundError:
-        return "未安装"
+        return t("未安装", "not installed")
 
 
 def _params(fn) -> set[str]:
@@ -70,28 +71,32 @@ def _capability_problems() -> list[str]:
         from notebooklm import _curl_cffi_transport as transport
         from notebooklm._web.sources import upload as up
     except Exception as exc:  # noqa: BLE001 - any import failure means "not what we verified"
-        return [f"无法导入 notebooklm 内部模块（{type(exc).__name__}）：SDK 结构已变化"]
+        return [t(f"无法导入 notebooklm 内部模块（{type(exc).__name__}）：SDK 结构已变化",
+                  f"Cannot import the notebooklm internals ({type(exc).__name__}): the SDK layout has changed")]
 
     for name in _UPLOAD_MODULE_NAMES:
         if not hasattr(up, name):
-            problems.append(f"notebooklm._web.sources.upload.{name} 缺失")
+            problems.append(t(f"notebooklm._web.sources.upload.{name} 缺失", f"notebooklm._web.sources.upload.{name} is missing"))
     pipeline = getattr(up, "SourceUploadPipeline", None)
     if pipeline is not None:
         for attr in _PIPELINE_ATTRS:
             if not hasattr(pipeline, attr):
-                problems.append(f"SourceUploadPipeline.{attr} 缺失")
+                problems.append(t(f"SourceUploadPipeline.{attr} 缺失", f"SourceUploadPipeline.{attr} is missing"))
         if hasattr(pipeline, "upload_file_streaming"):
             missing = [p for p in _STREAM_PARAMS if p not in _params(pipeline.upload_file_streaming)]
             if missing:
-                problems.append(f"SourceUploadPipeline.upload_file_streaming 签名已变化（缺少参数 {', '.join(missing)}）")
+                problems.append(t(f"SourceUploadPipeline.upload_file_streaming 签名已变化（缺少参数 {', '.join(missing)}）",
+                                  f"SourceUploadPipeline.upload_file_streaming signature changed (missing parameters: {', '.join(missing)})"))
 
     client_cls = getattr(transport, "CurlCffiAsyncClient", None)
     if client_cls is None or "session_factory" not in _params(client_cls.__init__):
-        problems.append("CurlCffiAsyncClient 不再接受 session_factory，无法限定连接控制的作用范围")
+        problems.append(t("CurlCffiAsyncClient 不再接受 session_factory，无法限定连接控制的作用范围",
+                          "CurlCffiAsyncClient no longer accepts session_factory, so connection control cannot be scoped"))
 
     from_storage = getattr(getattr(notebooklm, "NotebookLMClient", None), "from_storage", None)
     if from_storage is None or "server_error_max_retries" not in _params(from_storage):
-        problems.append("NotebookLMClient.from_storage 不再支持 server_error_max_retries（无法关闭创建笔记本的内部重试）")
+        problems.append(t("NotebookLMClient.from_storage 不再支持 server_error_max_retries（无法关闭创建笔记本的内部重试）",
+                          "NotebookLMClient.from_storage no longer supports server_error_max_retries (notebook-creation retries cannot be turned off)"))
 
     try:
         import curl_cffi
@@ -99,12 +104,13 @@ def _capability_problems() -> list[str]:
 
         for opt in ("FRESH_CONNECT", "FORBID_REUSE"):
             if not hasattr(curl_cffi.CurlOpt, opt):
-                problems.append(f"curl_cffi.CurlOpt.{opt} 缺失（无法阻止 libcurl 静默重发 POST）")
+                problems.append(t(f"curl_cffi.CurlOpt.{opt} 缺失（无法阻止 libcurl 静默重发 POST）",
+                                  f"curl_cffi.CurlOpt.{opt} is missing (libcurl cannot be stopped from silently resending POSTs)"))
         # AsyncSession forwards **kwargs to BaseSession, which declares curl_options.
         if not any("curl_options" in _params(c.__init__) for c in AsyncSession.__mro__):
-            problems.append("curl_cffi.AsyncSession 不再接受 curl_options")
+            problems.append(t("curl_cffi.AsyncSession 不再接受 curl_options", "curl_cffi.AsyncSession no longer accepts curl_options"))
     except ImportError:
-        problems.append("curl_cffi 未安装（上传必须使用 curl_cffi 传输）")
+        problems.append(t("curl_cffi 未安装（上传必须使用 curl_cffi 传输）", "curl_cffi is not installed (uploads must use the curl_cffi transport)"))
     return problems
 
 
@@ -115,8 +121,11 @@ def check() -> list[str]:
     ver = _installed_version()
     if ver != PINNED_SDK and not os.environ.get("BILI2NB_ALLOW_UNVERIFIED_SDK"):
         problems.append(
-            f"notebooklm-py 版本 {ver} 未经验证（本项目只验证过 {PINNED_SDK}）；"
-            "如确认私有接口未变，可设置 BILI2NB_ALLOW_UNVERIFIED_SDK=1（接口检查仍会执行）"
+            t(f"notebooklm-py 版本 {ver} 未经验证（本项目只验证过 {PINNED_SDK}）；"
+              "如确认私有接口未变，可设置 BILI2NB_ALLOW_UNVERIFIED_SDK=1（接口检查仍会执行）",
+              f"notebooklm-py version {ver} is not verified (only {PINNED_SDK} has been); "
+              "if you are sure the private API is unchanged, set BILI2NB_ALLOW_UNVERIFIED_SDK=1 "
+              "(the interface checks still run)")
         )
     return problems
 
@@ -127,7 +136,8 @@ def require(operation: str = "write") -> None:
     if problems:
         raise Bili2nbError(
             "SDK_INCOMPATIBLE",
-            "NotebookLM SDK 与本工具验证过的版本不兼容，已在任何云端写入之前停止："
-            + "；".join(problems[:3]),
+            t("NotebookLM SDK 与本工具验证过的版本不兼容，已在任何云端写入之前停止：" + "；".join(problems[:3]),
+              "The NotebookLM SDK is incompatible with the version this tool was verified against; "
+              "stopped before any cloud write: " + "; ".join(problems[:3])),
             detail=f"operation={operation}; " + " | ".join(problems),
         )
