@@ -1,5 +1,7 @@
 # bili2nb
 
+[English](README.en.md) | **简体中文**
+
 [![CI](https://github.com/zvision755/Bili2NotebookLM/actions/workflows/ci.yml/badge.svg)](https://github.com/zvision755/Bili2NotebookLM/actions/workflows/ci.yml)
 
 把一个公开的 B 站视频链接，一步导入你自己的 NotebookLM：
@@ -225,6 +227,19 @@ bili2notebooklm convert BV1VV4y1V7Pz --output ./out      # 产物：audio.m4a、
 `convert` 与 `import` 一样：没指定 P 就处理全部分 P（每个分 P 一个子目录）。其他选项：`--part N|a-b|a,b,c`、`--frames auto|slides|scene|none`、`--audio-only`、`--keep-files`、`--force-new`（为同一视频另建一个笔记本）；仅 `import`：`--merge-sources`（见上）。
 
 > Windows 说明：默认目录、ffmpeg 提示和登录流程已按 Windows 适配，但本项目目前只在 macOS 上做过真实验证；Windows 上若遇到问题请反馈。
+
+## Language / 语言
+
+所有提示（进度、报错与修复建议、`doctor`、交互提问、`--help`）都有**简体中文**和**英文**两套，自动选择：
+
+1. 设了环境变量 `BILI2NB_LANG` 就以它为准：`en` 或 `zh`（不分大小写；`en_US`、`zh_CN`、`zh-Hans` 等写法也认）。
+2. 否则看系统语言：中文环境用中文，其他语言或检测不到时用英文。macOS / Linux 依次看 `LC_ALL` > `LC_MESSAGES` > `LANG`；macOS 上这些没设或为 `C` 时，再取系统首选语言列表的第一项；Windows 看界面（UI）语言。
+
+```bash
+BILI2NB_LANG=en bili2nb doctor        # 只这一条命令强制英文（Windows PowerShell：$env:BILI2NB_LANG = 'en'）
+```
+
+`--json` 的字段名、错误码和状态码在两种语言下完全相同；视频标题不翻译。安装脚本的"工作目录"询问遵循同一规则（安装脚本其余输出一律是英文）。英文 README：[README.en.md](README.en.md)；`docs/` 下的其他文档只有中文。
 
 ## 依赖
 

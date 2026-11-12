@@ -1,0 +1,360 @@
+# bili2nb
+
+**English** | [简体中文](README.md)
+
+[![CI](https://github.com/zvision755/Bili2NotebookLM/actions/workflows/ci.yml/badge.svg)](https://github.com/zvision755/Bili2NotebookLM/actions/workflows/ci.yml)
+
+Import a public Bilibili video into your own NotebookLM in one step:
+
+```
+bili2notebooklm <Bilibili URL or BV id>
+```
+
+The CLI downloads the audio, picks key frames into a PDF, **creates a new notebook**, uploads the sources, waits until NotebookLM has processed them (READY) and prints the notebook link. **Multi-part videos are imported in full by default**: every part gets its own audio and PDF, but all parts go into **one** notebook. NotebookLM does the transcription and summarising itself; nothing runs locally (no Whisper, no LLM calls).
+
+> A local command-line tool. **macOS** has been fully verified for real (including a real NotebookLM import). **macOS / Windows / Linux** are all tested automatically by GitHub Actions (install, offline tests, `doctor`, global command start-up), but real Google sign-in and NotebookLM import on Windows and Linux are not verified yet. Only process public videos you are allowed to access, respect Bilibili's rules and copyright; media files stay on your computer.
+> The NotebookLM part relies on the **unofficial** library [notebooklm-py](https://github.com/teng-lin/notebooklm-py) (pinned to 0.8.6); Google may change its interface at any time and break it.
+
+## One-line install
+
+> **Status: not published yet.** The one-line scripts only exist on a local branch and have not been pushed to GitHub, so the links below only work after release; until then use the manual route under "Quick start". The scripts have only been verified with a real (sandboxed) install on macOS arm64; the other platforms are **unverified**, see [docs/INSTALLER.md](docs/INSTALLER.md) (Chinese).
+
+macOS / Linux (x86_64, arm64):
+
+```sh
+curl --proto '=https' --tlsv1.2 -fsSL https://raw.githubusercontent.com/zvision755/Bili2NotebookLM/main/install.sh | sh
+```
+
+Windows (PowerShell, x64; native install on Windows ARM64 is not supported yet):
+
+```powershell
+irm https://raw.githubusercontent.com/zvision755/Bili2NotebookLM/main/install.ps1 | iex
+```
+
+The script first prints what it is about to do, then installs uv (the official installer) and a missing ffmpeg (Homebrew on macOS, apt/dnf/pacman/zypper on Linux, winget on Windows; it asks first when sudo is needed), then uses uv to install the `bili2nb` / `bili2notebooklm` commands (you need neither Python nor git), and finally runs `bili2nb doctor`. It does **not** sign in to Google for you: run `bili2nb setup` yourself afterwards. To have the installer also set a folder as the work directory, add `--work-dir DIR` (PowerShell: `-WorkDir DIR`); it only records the folder and does not sign in.
+
+- To read it before running it: download `install.sh` (or `install.ps1`) first; add `--dry-run` (PowerShell: `-DryRun`) to only print the plan and change nothing.
+- To skip the questions add `--yes` (`-Yes`); to keep the script away from system packages add `--no-system-packages` (`-NoSystemPackages`). Passing options through a pipe: `... | sh -s -- --yes`.
+- Running the same command again upgrades. Uninstall: `sh install.sh --uninstall` (PowerShell: `.\install.ps1 -Uninstall`) or `uv tool uninstall bili2nb`; your work directory and Google sign-in are not deleted.
+
+## Quick start (manual install)
+
+You need three things first: **uv** (the Python tool manager), **ffmpeg** and **git**. Each step below is done once.
+
+### Windows (PowerShell)
+
+```powershell
+# 1. Install uv, ffmpeg and git (then close and reopen PowerShell)
+winget install --id astral-sh.uv -e
+winget install --id Gyan.FFmpeg -e
+winget install --id Git.Git -e
+
+# 2. Get the code and install it (as a global command; no virtual environment to activate)
+git clone https://github.com/zvision755/Bili2NotebookLM.git
+cd Bili2NotebookLM
+uv tool install . --overrides overrides.txt
+uv tool update-shell          # then close and reopen PowerShell
+
+# 3. Check the environment (it tells you how to install anything that is missing)
+bili2nb doctor
+
+# 4. First-time setup (choose a work directory + sign in to Google), then just use it
+bili2nb setup
+bili2nb BV1VV4y1V7Pz
+```
+
+Sign-in works the same on all three systems: it automatically uses the **system browser** already on your computer (Windows prefers Edge, then Chrome; macOS / Linux prefer Chrome, then Edge) and **never downloads a browser engine**. To choose one, use `bili2nb setup --browser msedge` (or `chrome`). The default work directory is `%APPDATA%\Bili2NotebookLM`.
+
+### macOS (Terminal)
+
+```bash
+# 1. Install uv, ffmpeg and git (with Homebrew; if you do not have it, install it first: https://brew.sh)
+brew install uv ffmpeg git
+
+# 2. Get the code and install it (as a global command; no virtual environment to activate)
+git clone https://github.com/zvision755/Bili2NotebookLM.git
+cd Bili2NotebookLM
+uv tool install . --overrides overrides.txt
+uv tool update-shell          # then reopen the terminal
+
+# 3. Check the environment
+bili2nb doctor
+
+# 4. First-time setup (choose a work directory + sign in to Google), then just use it
+bili2nb setup
+bili2nb BV1VV4y1V7Pz
+```
+
+Sign-in automatically uses your installed **Chrome** (Edge if there is none) and never downloads a browser engine; to choose, use `bili2nb setup --browser msedge`. The default work directory is `~/Library/Application Support/Bili2NotebookLM`.
+
+### Linux (Debian / Ubuntu as an example)
+
+```bash
+sudo apt update && sudo apt install -y git curl ffmpeg fonts-wqy-microhei   # fonts-wqy-microhei: lets the PDF cover embed a CJK font
+curl -LsSf https://astral.sh/uv/install.sh | sh      # installs uv; reopen the terminal afterwards
+git clone https://github.com/zvision755/Bili2NotebookLM.git
+cd Bili2NotebookLM
+uv tool install . --overrides overrides.txt
+uv tool update-shell                                  # then reopen the terminal
+bili2nb doctor
+bili2nb setup                                         # signing in to Google needs a graphical desktop (it uses your installed Chrome / Edge and downloads no browser engine)
+```
+
+### After installing
+
+```bash
+bili2nb <Bilibili URL or BV id>   # import straight into your NotebookLM (the command can also be written bili2notebooklm)
+bili2nb convert <URL or BV id>    # only produce audio + keyframe PDF locally; no Google sign-in needed
+bili2nb doctor                    # check the environment any time; --online makes one real call to NotebookLM
+```
+
+### Troubleshooting
+
+- **`bili2nb` command not found**: after `uv tool update-shell` you must **reopen the terminal**; if that is not enough, run `uv tool dir --bin` to see where the command was installed and add that folder to PATH.
+- **`bili2nb doctor` says ffmpeg is missing**: reopen the terminal after installing ffmpeg so PATH takes effect.
+- **Update to a new version**: `git pull`, then `uv tool install --force . --overrides overrides.txt`.
+- **Uninstall**: `uv tool uninstall bili2nb` (the sign-in state lives in `~/.notebooklm`, the work directory holds job records; delete them by hand if you want).
+- Windows / Linux are currently verified mainly by automated tests (GitHub Actions); reports from real sign-in and import runs are welcome.
+
+## Installation details
+
+You need [uv](https://docs.astral.sh/uv/) and `ffmpeg` (macOS: `brew install ffmpeg`; Windows: `winget install ffmpeg`, then reopen the terminal).
+
+```bash
+cd Bili2NotebookLM
+uv tool install . --overrides overrides.txt   # installs two identical commands: bili2notebooklm and bili2nb
+uv tool update-shell         # if it says PATH is not configured, run it once and reopen the terminal
+bili2notebooklm --help
+```
+
+**No virtual environment to activate and no need to be in the project folder**: `uv tool install` builds a separate, isolated environment for this tool (its dependencies live there and do not pollute your system Python) and puts a launcher in `~/.local/bin` (the matching uv tool folder on Windows) that points straight at the Python in that environment. So after installing, any terminal can run `bili2nb ...`, just like yt-dlp.
+
+`--overrides overrides.txt` removes the duplicate OpenCV package that scenedetect drags in (`opencv-python` and `opencv-python-headless` share one `cv2` folder and conflict).
+
+Reinstall after updating the code: `uv tool install --force . --overrides overrides.txt`. Uninstall: `uv tool uninstall bili2nb`.
+
+## Usage (like yt-dlp)
+
+```bash
+bili2notebooklm "https://www.bilibili.com/video/BV1VV4y1V7Pz"   # a URL
+bili2notebooklm BV1VV4y1V7Pz                                    # or just the BV id (av ids work too)
+bili2notebooklm BV1VV4y1V7Pz?p=3                                # only part 3 (also --part 3; or --part 8-27 for a range)
+bili2notebooklm --json --keep-files BV1VV4y1V7Pz                # options may come first
+```
+
+Giving a URL / BV id directly is the same as `import`: download the audio, build the keyframe PDF, **create a new notebook**, upload, wait for READY and print the notebook link. Running it again for the same video returns the original notebook instead of creating another.
+
+### Multi-part videos
+
+```bash
+bili2nb BV1xxxxxxxxx            # no part given: all parts of the video, ONE notebook
+bili2nb "BV1xxxxxxxxx?p=3"      # only P3 (p in the link wins over --part)
+bili2nb BV1xxxxxxxxx --part 3   # same
+bili2nb BV1xxxxxxxxx --part 8-27     # only P8 to P27 (20 parts), still ONE notebook
+bili2nb BV1xxxxxxxxx --part 1,3,5    # only P1, P3, P5
+bili2nb BV1xxxxxxxxx --part 1-3,7    # mixed: P1, P2, P3, P7
+bili2nb BV1xxxxxxxxx --audio-only   # audio only for every part
+```
+
+`--part` accepts a single number, a range `a-b`, a comma list, or a combination; duplicates are dropped and parts are processed in ascending order. `0`, negative numbers, backwards ranges (`5-3`), empty items (`1,,2`) and letters are rejected right away (exit code 10, `INVALID_URL`) without touching the network. A `?p=N` in the link always wins over `--part`. `convert` and `import` behave the same.
+
+- A selection of several (but not all) parts: the job is remembered per selection (importing the same selection again reuses the original notebook; a different selection is a different job and a different notebook). A single selected part behaves exactly like the old `--part N`. Selecting all parts is the same as omitting `--part`.
+- The `P08` in a source title is always the video's real part number; when parts have to be merged over the limit, a non-consecutive selection is written with its real members such as `P01+P03+P05` rather than pretending to be consecutive.
+
+- A 3-part video gives 1 notebook and 6 sources: `P01｜First episode｜Audio`, `P01｜First episode｜Keyframe PDF`, `P02｜…` (in English mode the separator is ` | ` and the labels are `Audio` / `Keyframe PDF`). If a part has no usable frames, only its audio is uploaded and a notice is shown.
+- **Convert everything first, then create the notebook**: the notebook is created in NotebookLM only after every part has been converted and checked locally and the upload plan is known to fit. If one part fails to download, nothing is created in the cloud, and the finished parts are reused next time (`bili2nb retry <job_id>`).
+- After an interruption (Ctrl+C) or an upload that failed halfway, `retry` only continues with the unfinished sources: no second notebook, no re-upload of sources that already succeeded.
+- When the total number of parts cannot be determined (Bilibili API unavailable), it does not quietly process only P1: it reports an error and asks you to choose with `--part` (e.g. `--part 3` or `--part 1-5`).
+- Each part's output is stored separately in `<output dir>/<BV id>/P01_title/`; the top-level `manifest.json` records the state of every part; `--force-new` only ever creates one new notebook.
+
+### Per-notebook source limit
+
+NotebookLM caps the number of sources per notebook (currently 50 for free accounts, more for paid tiers) and each file at 200 MB. The tool **reads your account's real limit** (falling back to a conservative 50 with a notice if it cannot), and then:
+
+1. If everything fits: audio and PDF are uploaded per part (the default, and the safest on an unstable network: one drop only costs one small file).
+2. If it does not fit: **merge only as much as needed**, with audio and PDF **aligned**. Consecutive parts are cut into g groups of balanced size (differing by at most 1); each group's audio becomes 1 source and its PDF becomes 1 source, both covering exactly the same parts ("group X = audio and PDF of P01–P05"); a group with a single part stays a normal per-part source. g is the **largest value that keeps the total source count within the limit**, so merging is minimal. A merged file must be ≤ 190 MiB: if a group's merged audio or PDF is larger, that group (audio and PDF together) is split in half. The merged PDF has a bookmark per part and an index page listing where each part starts in the merged audio. The per-part originals stay on disk. Examples (account limit 50):
+   - 30 parts (per-part would need 60 sources): g=25, 5 groups of two parts and 20 single-part groups, 25 audio + 25 PDF = 50 sources.
+   - 132 parts: g=25, 7 groups of 6 parts and 18 groups of 5 parts, 50 sources in total.
+   - 30 parts, limit 31: g=16 would need 32 sources, so g=15 (2 parts per group), 30 sources in total.
+   - Limit 2: just 1 group (1 audio + 1 PDF), provided both are ≤ 190 MiB.
+3. If it still does not fit after merging down to the fewest sources the size limit allows: it fails **before creating the notebook** (exit code 27), stating how many sources are needed and what the limit is, and suggests narrowing with `--part` (e.g. `--part 1-20`). It **never** splits into several notebooks automatically.
+
+> Why not merge down to the minimum straight away: in a real trial a 122 MB merged audio dropped mid-transfer four times in a row on this machine's route to Google and had not finished after 22 minutes; small files lose little when a transfer drops. So the default keeps files small.
+
+**Simulating a small quota: `--source-limit N`** (`import` only, N ≥ 2). Plans as if the account allowed at most N sources, to rehearse a free account's (50 sources) merging behaviour on a paid account:
+
+```bash
+bili2nb import BV1xxxxxxxxx --source-limit 50
+```
+
+The limit actually used is `min(limit read from the account, N)`: only ever stricter, never looser; when it applies, `upload_plan.limit_origin` in `--json` is `override` and `source_limit` is the effective value. It does not change the job key: if a job for the same selection exists, its plan is kept with a notice; add `--force-new` to redo it with the new limit.
+
+**Optional: `--merge-sources`** (only meaningful for an `import` that selects ≥ 2 parts; `convert` has no such option). When the sources fit, the default is still per-part upload, and over the limit only the minimal merge is done; with `--merge-sources`, consecutive parts are merged into the **fewest** sources whether or not the limit is exceeded (audio and PDF are grouped independently, greedily, to ≤ 190 MiB per file; titles like `P08-P27｜Audio`, and the merged PDF's index page lists where each part starts in the merged audio).
+
+```bash
+bili2nb BV1xxxxxxxxx --part 8-27 --merge-sources
+```
+
+- It does **not change the job key**: if a job for the same video and selection exists (whether imported per part or merged), it is simply reused; to re-import merged, add `--force-new` (this creates 1 new notebook).
+- If only 1 part is selected, the switch is ignored with a one-line notice.
+- Trade-off: fewer sources (less fixed upload overhead, fewer resume checkpoints), but **on an unstable network a failed big upload costs more and can end up slower**: the whole big file is re-sent, and in NotebookLM a citation only points at the "merged audio", so you map it to a part with the time stamps on the PDF's index page. Whether it is faster: see [docs/V1.2_MERGE_SOURCES.md](docs/V1.2_MERGE_SOURCES.md) (Chinese).
+
+### First use: work directory and Google sign-in
+
+The first time you run it in a terminal it guides you (you can also run `bili2notebooklm setup` any time):
+
+1. **Work directory**: holds job records and temporary files. Press Enter for the default location, or type another path:
+   - macOS default: `~/Library/Application Support/Bili2NotebookLM`
+   - Windows default: `%APPDATA%\Bili2NotebookLM`
+   - To change it later: run `bili2notebooklm setup` again, or `bili2notebooklm setup --work-dir D:\bili2nb`; the `BILI2NB_HOME` environment variable also works (highest priority).
+2. **Google sign-in**: a browser opens and you sign in to Google yourself; the tool only keeps the signed-in state, which does not pass through this tool or enter any log. After that there is no need to sign in again (you are asked again when the sign-in expires). No manual cookie copying, and public Bilibili videos need no Bilibili cookie either.
+   - It uses the **system browser** already installed, detected locally without network access: Chrome then Edge on macOS / Linux, Edge then Chrome on Windows; the `login-browser` row of `bili2nb doctor` shows what was found. **It never downloads a browser engine.**
+   - To choose one: `bili2nb auth login --browser chrome` (or `msedge`).
+   - **No Chrome / Edge found**: in an interactive terminal it says "install Chrome or Edge, or explicitly agree to download Playwright Chromium (about 170 MB)" and only downloads after you confirm; non-interactively it just fails with the way out and never downloads silently. You can also use `--browser chromium` explicitly (if the download fails, run the same command again; behind a proxy set `HTTPS_PROXY` first).
+   - **Every sign-in uses a fresh, isolated browser profile** (the old one is first renamed to `browser_profile.bili2nb-old` and deleted only after a successful sign-in): verified on a real machine, a leftover Google session in the old profile made the SDK grab the cookies and close the window within seconds, without `__Secure-1PSIDTS`. When the sign-in page appears, finish signing in and wait until the NotebookLM home page is fully shown; do not close the window by hand.
+   - **A failed sign-in does not destroy the existing one**: `storage_state.json` is backed up before signing in and the required cookies (including `__Secure-1PSIDTS`) are checked afterwards; if they are incomplete, the browser is closed, it times out (5 minutes by default) or you press Ctrl-C, that counts as "sign-in not completed", the original `storage_state.json` and old browser profile are restored automatically, and it says "your previous login is unchanged"; just run `bili2nb auth login` again. The tool only renames or deletes folders it named itself, never other folders you left there.
+   - Linux needs a graphical desktop; on a headless server, sign in once on a machine that has one.
+   - Reading an existing Google sign-in from your browser (`--browser-cookies`) is not supported for now: it would read all Google cookies in the browser, which is a larger privacy surface and runs into per-platform cookie encryption / permission issues; see the [login evaluation](docs/LOGIN_EVALUATION.md) (Chinese).
+
+Non-terminal environments (scripts / `--json`) never prompt; a missing sign-in returns the error code `AUTH_REQUIRED`.
+
+### Local conversion only (no Google sign-in)
+
+```bash
+bili2notebooklm convert BV1VV4y1V7Pz --output ./out      # output: audio.m4a, keyframes.pdf, manifest.json
+```
+
+`convert` works like `import`: with no part given it processes all parts (one sub-folder per part). Other options: `--part N|a-b|a,b,c`, `--frames auto|slides|scene|none`, `--audio-only`, `--keep-files`, `--force-new` (create another notebook for the same video); `import` only: `--merge-sources` (see above).
+
+> Windows note: the default folder, the ffmpeg hint and the sign-in flow are adapted for Windows, but the project has so far only been verified for real on macOS; please report problems you hit on Windows.
+
+## Language
+
+All messages (progress lines, errors and their fixes, `doctor`, prompts, `--help`) come in **English** and **Simplified Chinese**, chosen automatically:
+
+1. The `BILI2NB_LANG` environment variable wins if set: `en` or `zh` (case-insensitive; `en_US`, `zh_CN`, `zh-Hans` … are accepted too).
+2. Otherwise the system language: a Chinese locale gives Chinese; anything else, or if it cannot be detected, gives English. On macOS / Linux the order is `LC_ALL` > `LC_MESSAGES` > `LANG`; if those are unset or `C` on macOS, the first entry of the system's preferred languages is used; on Windows it is the display (UI) language.
+
+```bash
+BILI2NB_LANG=en bili2nb doctor        # force English for one command (Windows PowerShell: $env:BILI2NB_LANG = 'en')
+```
+
+The `--json` output keys and the error / status codes are identical in both languages; video titles are never translated. The installers follow the same rule for their work-directory question (the rest of the installer output is English). Not translated yet: the documents under `docs/` (Chinese only).
+
+## Dependencies
+
+| Category | Dependency | Notes |
+|---|---|---|
+| Python | **≥ 3.11** | The full test suite passes in CI on 3.11 and 3.12 (Ubuntu, Windows; 3.12 on macOS); `uv tool install` picks 3.14 by default, the README install block on Ubuntu was verified with 3.14.4 passing `doctor` and a smoke test, and the dev machine also ran the full tests on 3.14.7; 3.13 / 3.15 not tried |
+| System tools | **ffmpeg + ffprobe** (tried with 9.0.2) | Used to check the audio and transcode when necessary; not installed with the Python package, install it yourself |
+| Bilibili download | `yt-dlp` (Python package, locked at 2026.10.26, requires ≥ 2026.1.1) | Used as a library, **no separate yt-dlp command needed**; upgrade it when Bilibili changes |
+| NotebookLM | `notebooklm-py[browser,impersonate]` **==0.8.6** (unofficial, MIT) | Brings playwright (sign-in only) and curl_cffi (required for uploads); `--browser chrome` uses the system Chrome, no download |
+| Image processing | `opencv-python-headless`, `numpy`, `scenedetect` | See below |
+| PDF | `reportlab` (generate), `pillow` (read image sizes), `pypdf` (check) | See below |
+| Command line | `typer` | |
+
+No Whisper / OCR / LLM dependencies. The install is about 400 MB (OpenCV and Playwright take most of it).
+
+## How convert turns a video into a "keyframe PDF"
+
+1. **Download** (yt-dlp): only the **audio stream** (m4a/AAC) and a **video-only stream at ≤720p** (H.264 preferred, used only to grab frames; the whole video is neither merged nor kept).
+2. **Audio** (ffprobe/ffmpeg): AAC/MP3 is **kept as is, not recompressed**; the duration (against truncation) and decodability are checked. It is transcoded only when the format is wrong or it exceeds NotebookLM's 200 MB limit (96 kbps then, **never truncating**); if it is still over the limit it fails clearly.
+3. **Frame selection** (OpenCV, default `auto` mode): one frame every 2 seconds (3 seconds beyond 30 minutes) is decoded sequentially and shrunk to a 160×90 grey thumbnail, **ignoring the bottom 14% of the picture (burned-in subtitles)**:
+   - The picture must be stable (change ≤1%) to count as "a stable slide"; a change >4% against the current page starts a new page, and the most complete stable state of the page is kept;
+   - Fully black / solid frames are dropped; frames similar (≤2%) to one already kept count as duplicates;
+   - If too few pages are detected (< video minutes / 2, at least 3), timed frames are added and a **warning** is given, so it never quietly passes as "no visuals";
+   - At most 150 frames; more are thinned evenly.
+   - **PySceneDetect is only used in `--frames scene` mode** (AdaptiveDetector); if it fails the tool falls back to timed frames with a warning.
+4. **Images**: at the selected times, OpenCV grabs the **full frame at native resolution** (usually 1280×720) from the video and stores it as JPEG (quality 88).
+5. **PDF** (ReportLab): a cover (title, uploader, original video link, duration, screenshot count; CJK text uses an **embedded font subset**) + one screenshot per page, with a **clickable timestamp** at the top (jumps back to that time on Bilibili) and bookmarks; the JPEG is embedded as is, without further resizing or recompression. pypdf then reopens it to check the page count, size and cover text.
+
+## Controlling the size
+
+- **Audio**: not compressed on purpose; the size is that of Bilibili's audio stream (about 130–320 kbps measured: 6 MB for 6 minutes, 47 MB for 20 minutes, 37 MB for 38 minutes). The limit is 200 MB; the bitrate is only lowered when it is exceeded.
+- **PDF**: we chose **readability first and do not cut quality to save size**. The size is about screenshot count × 140–240 KB (measured: 14 frames 2.3 MB, 42 frames 10 MB). Only a few things control it: the 150-page cap, near-duplicate removal, the frame interval, and using only the ≤720p stream; the worst case is about 150 × 240 KB ≈ 36 MB, well under the 200 MB limit.
+- Uploads use resumable 2 MB chunks, so big files get through even on an unstable network.
+
+## What happens to local files
+
+After a successful `import`, the local audio / keyframe PDF are no longer needed and the tool **cleans them up automatically** so the disk does not fill up:
+
+- **When**: after the whole job has completed **and the cloud notebook has been checked to contain every recorded source** (multi-part: all sources present and READY; single part: the source ids are in the notebook). If the check does not pass, **nothing is cleaned**: the files are kept with a warning. Cleaning happens at the very end of the job, not while uploading.
+- **What**: only the part folders **this job used** (including ones reused from the cache), `_merged/` for merged sources, and the emptied batch manifest and `<BV>/` folder. **Parts of the same `<BV>/` that were not selected this time** (for example ones you made earlier with `convert`) and unrelated files are **left untouched**, and the batch manifest is only rewritten to describe the remaining parts; importing other parts therefore never deletes what you made with `convert`. Every path to delete must be inside the output root; symlinks and paths outside it are skipped. A cleaning error is only a warning and never turns a successful import into a failure.
+- **Not cleaned**: with `--keep-files` or `--output` (you clearly want the files); failed / interrupted jobs (`retry` needs the files); repeated imports that just return an existing notebook.
+- **Seeing the result**: `--json` has `cleanup` (`status`: `done` / `skipped` / `kept` / `failed_verify`, `freed_bytes`, `removed`, `kept_other_parts`), and normal output has a line saying how much space was freed.
+- **Cleaning leftovers by hand**: old jobs replaced by a new one after a failure, and files left because the cloud check did not pass, can be cleaned with `clean`:
+
+```bash
+bili2notebooklm clean               # only list (preview), delete nothing
+bili2notebooklm clean --yes         # really delete what was listed
+bili2notebooklm clean <job_id> --yes   # only this job (the only way to clean "the newest failed job")
+bili2notebooklm clean --json        # machine-readable (stdout is a single JSON document)
+```
+
+  `clean` never touches: running jobs, the newest failed job that can still be `retry`-ed (unless you name its job id), locations kept by `--keep-files` / `--output`, or anything outside the output root; it only updates `files_cleaned` in the job database. `clean` does not use the network and does not check the cloud, so files left because the cloud check failed are only deleted when you name the job id.
+
+## What to do after a failure
+
+Job state is stored in your work directory (see above for the default; the file is `jobs.sqlite`; `bili2notebooklm setup` or the `BILI2NB_HOME` environment variable can move it).
+
+```bash
+bili2notebooklm jobs                 # list past jobs
+bili2notebooklm status <job_id>      # show one job
+bili2notebooklm retry <job_id>       # continue from the last checkpoint, no second notebook / re-upload
+```
+
+For rate limiting and network errors the tool retries automatically up to 5 times (exponential backoff); if it still fails, the job is kept for you to `retry`. Ctrl-C marks the job interrupted, which can also be `retry`-ed.
+
+### Sign-in expired (AUTH_REQUIRED, exit code 20)
+
+`convert` is unaffected; `import` checks the sign-in before downloading and reports `AUTH_REQUIRED`. Fix:
+
+```bash
+bili2notebooklm auth login --browser chrome
+bili2notebooklm retry <job_id>       # or simply import again
+```
+
+### Exit codes
+
+| Code | Meaning | Code | Meaning |
+|---|---|---|---|
+| 10 | Invalid URL | 21 | Creating the notebook failed |
+| 11 | Video unavailable | 22 | Upload failed |
+| 12 | Media processing failed | 23 | Source did not become READY |
+| 13 | ffmpeg or another tool missing | 24 | Rate limited |
+| 14 | Not enough disk space | 25 | Network error |
+| 20 | Sign-in needed again | 26 | SDK version / interface incompatible (stopped safely before any cloud write, see the [SDK private-API list](docs/SDK_PRIVATE_API.md), Chinese) |
+| 27 | Source count / size over the account limit (does not fit even with merged parts; **no notebook was created**) | 30 | Job not found |
+| 28 | The video's parts do not match the existing job record (re-import with `--force-new`) | 130 | Interrupted by the user |
+| 1 | Internal error | | |
+
+## Credentials and privacy
+
+- **Google sign-in**: done by you in the browser; pasting cookies by hand is neither needed nor accepted. The signed-in state is stored by `notebooklm-py` in `~/.notebooklm/profiles/<profile>/storage_state.json` (Windows: `%USERPROFILE%\.notebooklm\...`; the `NOTEBOOKLM_HOME` environment variable changes the location). That file is effectively your login credential: **this tool does not read its contents, print or copy it**, and there are no cookies in the job database or the `--json` output.
+- **Bilibili**: only public videos are processed, and the download uses no login information.
+- **Expired sign-in**: `import` reports `AUTH_REQUIRED` (exit code 20) before downloading; `convert` is unaffected. Run `bili2nb setup` (or `bili2nb auth login`) to sign in again, then `bili2nb retry <job_id>`.
+- **Never commit or share**: `~/.notebooklm/`, `storage_state*.json`, `*cookies*`, `.env*`, `jobs.sqlite`, the work directory, downloaded audio / video, generated PDFs, logs, screenshots containing real notebook links. `.gitignore` covers them and there is an automated test.
+- See [SECURITY.md](SECURITY.md) for vulnerability reporting, credential protection and the risks of an unofficial API.
+
+## Known limitations
+
+- NotebookLM's per-file upload limit is 200 MB; audio over the limit fails with a clear error.
+- When uploading a somewhat larger file, the connection may be cut at the last step while **the server has often already accepted it**. The tool waits and checks the cloud instead of blindly re-uploading; stuck empty-shell sources left behind by a failure (only ones this tool uploaded itself, with the same name, in state PREPARING/ERROR) are cleaned up automatically, and READY sources and other files are never deleted.
+- A notebook created by this tool is never deleted automatically; delete it in the NotebookLM web app if you want to.
+- Keyframe selection is heuristic (stable-slide detection, falling back to timed frames with a warning), so it does not cover every kind of video.
+- Out of V1 scope: remote control, bots, a GUI, a browser extension, local transcription / OCR.
+
+## Development
+
+```bash
+uv run pytest -q      # everything offline by default
+uv run ruff check src tests
+```
+
+Tests are offline by default (sockets are disabled); real NotebookLM verification needs an explicit `--live` and the user's consent. The acceptance record is in `docs/TEST_REPORT.md`, environment and SDK facts in `docs/ENVIRONMENT.md`, and the development log in `docs/DEV_LOG.md` (these documents are in Chinese).
+
+## License
+
+[MIT](LICENSE) © 2026 Ziwei Zhao.
+
+This tool is not affiliated with Google or Bilibili; the NotebookLM part relies on an unofficial library, so judge the risk of use yourself and follow the relevant terms of service.
