@@ -83,6 +83,8 @@ Bili2NotebookLM 一键安装（macOS，Apple 芯片 / Intel）  源码版本 @RE
 装完后：bili2nb setup（登录 Google，用系统 Chrome/Edge，不下载浏览器）
         已经在安装时设了工作目录的，用 bili2nb auth login 只做登录即可。
 使用：bili2nb <B站链接或BV号>
+只想自己手动上传（不登录 Google）：bili2nb prepare <B站链接或BV号>，会生成一个文件夹，把里面的文件拖进 NotebookLM 即可；
+  末尾两行是文件夹的路径和链接（按住 Cmd/Ctrl 点击可打开）。
 卸载：sh install.sh --uninstall（不删工作目录和 Google 登录状态；会删掉安装器下载的 ffmpeg 文件夹）
 
 ffmpeg：电脑上没有 ffmpeg 时，安装器会自己下载（不需要 Homebrew）：来自 ffmpeg.martin-riedl.de 的
@@ -108,6 +110,8 @@ Or, in Terminal, from this folder:
 After installing: bili2nb setup   (signs in to Google using your own Chrome/Edge; no browser is downloaded)
         If you already set the work directory during the install, bili2nb auth login does just the sign-in.
 Use:       bili2nb <Bilibili URL or BV id>
+Manual upload (no Google sign-in): bili2nb prepare <URL or BV id> builds one folder; drag its files into NotebookLM yourself.
+           The last two lines name the folder (path and link; Cmd/Ctrl-click opens it).
 Uninstall: sh install.sh --uninstall   (keeps the work directory and your Google sign-in;
            removes the ffmpeg folder the installer downloaded)
 
@@ -135,6 +139,8 @@ Bili2NotebookLM 一键安装（Linux，x86_64 / aarch64；未真实验证）  �
 装完后：bili2nb setup（登录 Google，用系统 Chrome/Edge，不下载浏览器）
         已经在安装时设了工作目录的，用 bili2nb auth login 只做登录即可。
 使用：bili2nb <B站链接或BV号>
+只想自己手动上传（不登录 Google）：bili2nb prepare <B站链接或BV号>，会生成一个文件夹，把里面的文件拖进 NotebookLM 即可；
+  末尾两行是文件夹的路径和链接（按住 Cmd/Ctrl 点击可打开）。
 卸载：sh install.sh --uninstall（不删工作目录和 Google 登录状态）
 EOF
 
@@ -150,6 +156,8 @@ To make a folder the work directory (job records and temporary files) add --work
 After installing: bili2nb setup   (signs in to Google using your own Chrome/Edge; no browser is downloaded)
         If you already set the work directory during the install, bili2nb auth login does just the sign-in.
 Use:       bili2nb <Bilibili URL or BV id>
+Manual upload (no Google sign-in): bili2nb prepare <URL or BV id> builds one folder; drag its files into NotebookLM yourself.
+           The last two lines name the folder (path and link; Cmd/Ctrl-click opens it).
 Uninstall: sh install.sh --uninstall   (keeps the work directory and your Google sign-in)
 
 The prompts follow your system language (Chinese or English); set BILI2NB_LANG=en or zh to force one.
@@ -186,6 +194,8 @@ Bili2NotebookLM 一键安装（Windows 10/11 x64；ARM64 暂不支持）  源码
 不需要管理员权限。装完后新开一个终端：bili2nb setup（登录 Google，用系统 Edge/Chrome）
     已经在安装时设了工作目录的，用 bili2nb auth login 只做登录即可。
 使用：bili2nb <B站链接或BV号>
+只想自己手动上传（不登录 Google）：bili2nb prepare <B站链接或BV号>，会生成一个文件夹，把里面的文件拖进 NotebookLM 即可；
+  末尾两行是文件夹的路径和链接（按住 Cmd/Ctrl 点击可打开）。
 卸载：powershell -NoProfile -ExecutionPolicy Bypass -File .\install.ps1 -Uninstall（不删工作目录和 Google 登录状态）
 EOF
 } > "$OUT/windows/说明.txt"
@@ -208,6 +218,8 @@ No administrator rights needed. After installing, open a NEW terminal: bili2nb s
     (signs in to Google using your own Edge/Chrome). If you already set the work directory during the
     install, bili2nb auth login does just the sign-in.
 Use:       bili2nb <Bilibili URL or BV id>
+Manual upload (no Google sign-in): bili2nb prepare <URL or BV id> builds one folder; drag its files into NotebookLM yourself.
+           The last two lines name the folder (path and link; Cmd/Ctrl-click opens it).
 Uninstall: powershell -NoProfile -ExecutionPolicy Bypass -File .\install.ps1 -Uninstall   (keeps the work directory and your Google sign-in)
 
 The prompts follow your Windows display language (Chinese or English); set BILI2NB_LANG=en or zh to force one.

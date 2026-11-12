@@ -228,6 +228,20 @@ bili2notebooklm convert BV1VV4y1V7Pz --output ./out      # 产物：audio.m4a、
 
 `convert` 与 `import` 一样：没指定 P 就处理全部分 P（每个分 P 一个子目录）。其他选项：`--part N|a-b|a,b,c`、`--frames auto|slides|scene|none`、`--audio-only`、`--keep-files`、`--force-new`（为同一视频另建一个笔记本）；仅 `import`：`--merge-sources`（见上）。
 
+### 只生成文件，自己手动上传（`prepare`，不需要登录 Google）
+
+`import` 的时间几乎都花在上传上。如果你想自己拖进 NotebookLM（或先删掉不想要的文件再传），用：
+
+```bash
+bili2notebooklm prepare BV1VV4y1V7Pz [--part 1-20] [--source-limit 50] [--max-file-mb 190] [--merge-sources] [--json]
+```
+
+它先在本地转换（与 `convert` 共用缓存），再用和 `import` 相同的规划把文件放进**一个**文件夹 `<输出目录>/<BV号>-upload/`：来源数不超过 `--source-limit`（默认 50，免费账号；可以按你的账号调高或调低），每个文件不超过 `--max-file-mb`（默认 190，NotebookLM 的上限是 200）。放得下就是每个分 P 一个音频加一个 PDF；放不下就合并成"对齐的均衡分组"（音频和 PDF 的分组边界一致）。`--merge-sources` 则合并成尽量少的文件。文件名按播放顺序排序，如 `P008 标题.m4a`、`P001-P013 标题.pdf`；都是真实文件（硬链接或复制，不是符号链接），删掉任何一个都不会影响本地缓存。
+
+打印的最后两行是文件夹的路径和 `file://` 链接：macOS 终端里按住 Cmd 点击（Windows Terminal 里 Ctrl 点击）即可打开。然后打开 NotebookLM，新建笔记本，把文件拖进去。再次运行会重建这个文件夹：只删除上次由它生成的文件（记录在隐藏的 `.bili2nb-upload.json`），你放进去的其他文件不会被动。
+
+`prepare` 不读取也不创建任何登录状态，不碰任务数据库，没登录过的电脑也能用。想要自动上传、等待处理完成，仍用 `import`。
+
 > Windows 说明：默认目录、ffmpeg 提示和登录流程已按 Windows 适配，但本项目目前只在 macOS 上做过真实验证；Windows 上若遇到问题请反馈。
 
 ## Language / 语言

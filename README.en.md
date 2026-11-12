@@ -228,6 +228,20 @@ bili2notebooklm convert BV1VV4y1V7Pz --output ./out      # output: audio.m4a, ke
 
 `convert` works like `import`: with no part given it processes all parts (one sub-folder per part). Other options: `--part N|a-b|a,b,c`, `--frames auto|slides|scene|none`, `--audio-only`, `--keep-files`, `--force-new` (create another notebook for the same video); `import` only: `--merge-sources` (see above).
 
+### Prepare files and upload by hand (`prepare`, no Google sign-in)
+
+Almost all the time of `import` goes into uploading. If you would rather drag the files into NotebookLM yourself (or delete some first), use:
+
+```bash
+bili2notebooklm prepare BV1VV4y1V7Pz [--part 1-20] [--source-limit 50] [--max-file-mb 190] [--merge-sources] [--json]
+```
+
+It converts locally (sharing the cache with `convert`), then plans with the same planner `import` uses and writes ONE folder, `<output>/<BV id>-upload/`: at most `--source-limit` files (default 50 = a free account; raise or lower it to match yours), each at most `--max-file-mb` (default 190; NotebookLM's own limit is 200). If everything fits you get one audio and one PDF per part; otherwise aligned balanced groups (audio and PDF share the same group boundaries). `--merge-sources` merges into as few files as possible. Names sort in playback order, e.g. `P008 Title.m4a`, `P001-P013 Title.pdf`; they are real files (hardlinks or copies, never symlinks), so deleting any of them never damages the local cache.
+
+The last two lines printed are the folder's path and its `file://` link: Cmd-click in macOS Terminal (Ctrl-click in Windows Terminal) opens it. Then open NotebookLM, create a notebook and drag the files in. A rerun rebuilds the folder: it removes only the files the previous run created (listed in a hidden `.bili2nb-upload.json`) and never touches anything else you put there.
+
+`prepare` neither reads nor creates any sign-in state and never touches the jobs database, so it works on a computer that never signed in. Prefer `import` when you want automatic upload and waiting until the sources are ready.
+
 > Windows note: the default folder, the ffmpeg hint and the sign-in flow are adapted for Windows, but the project has so far only been verified for real on macOS; please report problems you hit on Windows.
 
 ## Language

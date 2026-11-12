@@ -570,3 +570,19 @@ SceneDetect 失败 → 回退定时取帧并写 warning（单元测试覆盖）�
 事故记录：第一版沙盒测试没有屏蔽 `install.sh` 里写死的 `/opt/homebrew/bin/brew`，在本机上真的执行了 `brew install ffmpeg`（ffmpeg 本来已由 Homebrew 装好，Cellar 与 bin 没有任何变化；进程已确认退出）。已加测试专用环境变量 `BILI2NB_BREW_PATHS`，沙盒默认把它指向不存在的路径，所有沙盒运行不再可能碰到真实 Homebrew。
 
 未验证：**没有在"没有 Homebrew 的全新 Mac"上完整跑过一次真实安装**；x86_64 版只核对了校验和、签名、架构，没有运行（本机没有 Rosetta）；macOS 12 以下的行为只是按 `minos` 推断；没有在需要代理的网络下实测下载；Intel 构建发布者声明 2027-01 起不再更新。
+
+## `bili2nb prepare`：只生成上传文件夹，手动拖进 NotebookLM（2026-11-12）
+
+新命令 `bili2nb prepare <URL或BV> [--part SPEC] [--frames] [--audio-only] [--output] [--source-limit N] [--max-file-mb N] [--merge-sources] [--json]`，**不需要登录 Google**：先本地转换（与 `convert` 共用缓存），再用 `import` 同一个规划器（`plan_uploads`）排布文件，写入**一个**平铺文件夹 `<输出目录>/<BV号>-upload/`（与 `<BV号>/` 同级，所以 `clean`、批次清单和之后的 `import` 都不会把它当成分 P 目录）。文件名形如 `P008 标题.m4a`、`P001-P013 标题.pdf`（编号补零、按播放顺序排序、去掉 Windows 保留字符、标题截 40 字）；文件是硬链接（失败则复制）或直接写出的合并文件，不是符号链接；文件夹里隐藏的 `.bili2nb-upload.json` 记录"哪些是它生成的"，重跑只删这些，从不删未知文件，同名的外来文件不会被覆盖（新文件改名为 `… (2)`）。`--source-limit` 默认 50，可高于或低于 50，小于 1 报错；`--max-file-mb` 默认 190（规划器原值），超过 200 或不为正报错；单个文件本身就超过上限且无法再拆时，在写文件夹之前报 `UPLOAD_PLAN_INFEASIBLE`。`--merge-sources` 直接复用规划器的"尽量少的文件"模式，已包含。输出最后两行是文件夹的绝对路径和 `Path.as_uri()` 链接；仅在终端（TTY）下才给链接加 OSC 8 超链接，管道和 `--json` 永不输出转义码。
+
+已验证：
+
+| 项目 | 做法 | 结果 |
+|---|---|---|
+| 单元测试 | `tests/unit/test_prepare.py`（35 个，离线，用假的下载/转换；合并用假的 `merge_audio`/`merge_pdfs`）：规划（放得下按 P、超过则对齐分组且不超限、限额高于/低于 50、`--max-file-mb` 逼出更多组、`--merge-sources`、不可行报错且不建文件夹）；文件夹（名字唯一有序、Windows 安全、无符号链接、删一个文件不伤缓存、重跑只删自己的旧文件并保留外来文件、不覆盖同名外来文件、不干扰 `<BV>/`）；输出（最后两行是路径和 URL、含空格和中文的路径、非 TTY 无转义码、OSC 8 仅 TTY、`--json` 字段、英文模式无汉字）；无登录（把 `notebooklm` 与 `bili2nb.notebook` 设为导入即报错、没有登录状态、`_make_store` 等一碰就失败，`prepare` 仍成功且没有数据库文件；另有子进程检查 `bili2nb.prepare`/`bili2nb.cli` 导入后这两个模块都不在 `sys.modules`）；缺 ffmpeg 先报 `TOOL_MISSING`（退出码 13，含 `--json`） | ✓ |
+| 全量 | `uv run pytest -q`；`uv run ruff check .` | 见提交时的数字（895+ 通过、13 跳过；ruff 干净） |
+| 真实检查 1 | 本机、`BILI2NB_HOME` 指向临时目录、`--output` 在临时目录：`bili2nb prepare BV1VV4y1V7Pz`（单 P，6 分 21 秒） | exit 0；2 个文件（`P001 ….m4a` 5.8 MB、`P001 ….pdf` 2.3 MB），摘要和最后两行路径/`file://` 链接符合预期 |
+| 真实检查 2 | `bili2nb prepare BV1z3NY66EY1 --part 8-10 --source-limit 4 --json`（多 P，3 个分 P） | 策略 `merged`，4 个文件：`P008-P009 ….m4a/.pdf`（合并）与 `P010 ….m4a/.pdf`；合并音频 `ffprobe` 时长 838.208 s = 428.672 + 409.536 s（P008 + P009），`ffmpeg -f null` 完整解码通过；`P010` 文件为硬链接（链接数 2） |
+| 真实检查 3 | 同一视频、同一输出目录，换成默认限额重跑（`--part 8-10`，不带 `--source-limit`） | 缓存命中不重新下载；文件夹里 4 个旧文件被换成 6 个按 P 的文件，旧合并文件已删除；输出文件夹已在检查后删除 |
+
+未验证：**没有把文件真正拖进 NotebookLM**，所以"这些文件名、大小和数量在 NotebookLM 里是否都被接受、合并后的音频/PDF 在 NotebookLM 里的效果"都没有验证；没有碰 Google 账号、没有读 `~/.notebooklm`。没有在 Windows / Linux 上运行（文件名安全性只用单元测试检查）；OSC 8 超链接只测了字符串，没有在真实终端里点击验证；`--source-limit` 高于账号真实额度时 NotebookLM 会拒绝多出来的文件，这一点取决于用户填的数字。已知取舍：文件夹里的文件与缓存是硬链接，用其他程序**原地改写**文件内容会同时改掉缓存里的那份（删除、重命名、移动不受影响）。

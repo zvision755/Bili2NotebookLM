@@ -298,6 +298,44 @@ def convert(
         typer.echo(f"  warning: {w}")
 
 
+@app.command("prepare")
+def prepare_cmd(
+    url: str = typer.Argument(..., help="Bilibili video URL or BV number (bilibili.com or b23.tv)"),
+    frames: Frames = typer.Option(Frames.auto, "--frames", help="Keyframe mode."),
+    output: Path = typer.Option(None, "--output", help="Output root dir (default: app data dir)."),
+    part: str = typer.Option(None, "--part", metavar="SPEC", help=_PART_HELP + " Default: ALL parts."),
+    audio_only: bool = typer.Option(False, "--audio-only", help="Audio only (same as --frames none)."),
+    source_limit: str = typer.Option(
+        None, "--source-limit", metavar="N",
+        help="Max number of files in the upload folder (default 50 = free NotebookLM account)."),
+    max_file_mb: str = typer.Option(
+        None, "--max-file-mb", metavar="N",
+        help="Max size of one file in MB (default 190; NotebookLM's own limit is 200)."),
+    merge_sources: bool = typer.Option(
+        False, "--merge-sources", help="Merge parts into as FEW files as the size limit allows."),
+    as_json: bool = typer.Option(False, "--json", help="Single JSON object on stdout."),
+):
+    """No login needed: build ONE folder of upload-ready files (audio + keyframe PDF) to drag into NotebookLM yourself."""
+    from bili2nb import prepare as prep
+
+    _require_tools_first(as_json)
+    try:
+        limit = prep.validate_source_limit(source_limit if source_limit is not None else prep.DEFAULT_SOURCE_LIMIT)
+        max_bytes = prep.parse_max_file_mb(max_file_mb)
+        res = prep.prepare_upload(
+            normalize_input(url), output_root=output, frames_mode=frames.value, part=part,
+            audio_only=audio_only, source_limit=limit, max_file_bytes=max_bytes, merge=merge_sources)
+    except KeyboardInterrupt:
+        raise _fail(Bili2nbError("INTERRUPTED", t("已中断，临时文件已清理，未生成不完整的产物。",
+                                                       "Interrupted. Temp files were removed; no incomplete output was left behind.")), as_json)
+    except Bili2nbError as e:
+        raise _fail(e, as_json)
+    if as_json:
+        sys.stdout.write(json.dumps(res, ensure_ascii=False) + "\n")
+        return
+    typer.echo(prep.render_summary(res, tty=_is_tty()))
+
+
 def _print_job(res: dict) -> None:
     typer.echo(f"{res['status'].upper()}  job {res['job_id']}  [{res['stage']}]  {res['video_title']}")
     if res.get("notebook_url"):
