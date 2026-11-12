@@ -548,3 +548,25 @@ SceneDetect 失败 → 回退定时取帧并写 warning（单元测试覆盖）�
 | 测试 | 单元测试，用假的子进程模拟各类输出；全量 828 通过、13 跳过 |
 
 未验证：**没有在真实的网络失败上验证过**，也没有在那台出问题的 Mac 上复测。登录子进程的输出现在经过管道转发（以前直接继承终端），改动后**尚未重新做真实 Google 登录**，需要用户在真机上再登录一次确认。
+
+## macOS：安装器自己下载 ffmpeg + 工具缺失一开始就报（2026-11-12）
+
+现场失败：全新 Mac 上双击安装器后运行 `bili2nb <BV号>`，登录 Google 之后才报 `[TOOL_MISSING] 缺少系统工具: ffmpeg, ffprobe`。原因：macOS 的安装器只用 Homebrew 装 ffmpeg，没有 Homebrew 时只在计划里写一行说明，最后的 `bili2nb doctor` [FAIL] 淹没在英文小字里。
+
+改动：（1）`install.sh` 在 macOS 上自己下载 ffmpeg + ffprobe 9.0.2（Martin Riedl 的已签名静态版，arm64 / x86_64 各一组原生构建，固定 SHA-256，先校验再解压，放进 `~/.local/share/bili2nb/tools`，不用 sudo、不改 PATH）；有 Homebrew 先用 brew，brew 失败也回退到下载；（2）`bili2nb` 用唯一的解析函数 `media/tools.py`：先 PATH，再私有目录（含传给 yt-dlp 的 `ffmpeg_location` 和 `doctor`，`doctor` 显示用的是哪一份）；（3）安装结束时 ffmpeg 仍缺失或 doctor 失败，打印醒目的双语"bili2nb 还没有准备好"块（最后一段输出，退出码 14）；（4）`import` / 裸链接 / `convert` / `retry` 在登录预检、登录提示、setup 和建任务之前先查工具，报 `TOOL_MISSING`（退出码 13），补救提示按系统区分；（5）新退出码 16：下载的压缩包 SHA-256 与固定值不符。
+
+已验证：
+
+| 项目 | 做法 | 结果 |
+|---|---|---|
+| 来源核查 | 官网 ffmpeg.org 下载页只列 evermeet.cx（仅 Intel，作者明说不做 Apple 芯片）；martin-riedl.de 有 arm64 与 amd64 原生构建、版本化 URL、每个 zip 旁有 `.sha256` | 选 martin-riedl.de 9.0.2；osxexperts.net 标"仅供学习"且 Intel 仍是 8.0，未采用 |
+| 真实下载 | 本机 arm64、临时目录：四个 zip 全部下载（该站多次中途断线，需续传），SHA-256 与发布者 `.sha256` 逐个一致 | arm64 ffmpeg `c8ed4c4e…d924`、ffprobe `fcbe8395…7ea6`；amd64 ffmpeg `7c6b4125…acd4`、ffprobe `2322438e…fdfd` |
+| 二进制 | arm64：`ffmpeg -version` / `ffprobe -version` 能运行（9.0.2）；`codesign`：Developer ID Application: Martin Riedl（KU3N25YGLU），hardened runtime；`vtool`：minos 12.0；配置含 `--enable-gpl --enable-version3`（GPLv3）。amd64：`file`/`lipo` 为 x86_64、同一签名身份、minos 12.0 | ✓（amd64 未运行） |
+| 真实脚本路径 | 沙盒 HOME + 假的 uv/bili2nb + **真实 curl、真实固定 SHA-256**：`install.sh --yes` 下载两个真实 zip（含续传）、校验、解压、冒烟测试，目录里得到 `ffmpeg`、`ffprobe`、`SOURCE.txt`，退出码 0 | ✓（随后删除） |
+| 沙盒单元测试 | 无 brew 无 ffmpeg 成功路径（arm64 与 x86_64 的 URL）、校验和不符（退出码 16，无半成品）、下载失败（退出码 14 + 醒目块是最后输出，中英文，英文无汉字）、brew 在但失败→回退下载、brew 成功→不下载、`--dry-run`、`--no-system-packages`、已有私有目录复用、`--uninstall`（含 dry-run） | ✓ |
+| 解析与顺序测试 | PATH 优先 / 私有目录回退 / 都没有；yt-dlp `ffmpeg_location`；`doctor` 标明来源；四条命令（import、裸链接、convert、retry）缺工具时不触发 setup / 登录 / 建任务，退出码 13，`--json` 带 `TOOL_MISSING`；三种系统、两种语言的补救文案 | ✓ |
+| 全量 | `uv run pytest -q`；`uv run ruff check .` | 见提交时的数字（860+ 通过、13 跳过；ruff 干净） |
+
+事故记录：第一版沙盒测试没有屏蔽 `install.sh` 里写死的 `/opt/homebrew/bin/brew`，在本机上真的执行了 `brew install ffmpeg`（ffmpeg 本来已由 Homebrew 装好，Cellar 与 bin 没有任何变化；进程已确认退出）。已加测试专用环境变量 `BILI2NB_BREW_PATHS`，沙盒默认把它指向不存在的路径，所有沙盒运行不再可能碰到真实 Homebrew。
+
+未验证：**没有在"没有 Homebrew 的全新 Mac"上完整跑过一次真实安装**；x86_64 版只核对了校验和、签名、架构，没有运行（本机没有 Rosetta）；macOS 12 以下的行为只是按 `minos` 推断；没有在需要代理的网络下实测下载；Intel 构建发布者声明 2027-01 起不再更新。

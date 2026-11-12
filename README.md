@@ -31,7 +31,7 @@ Windows（PowerShell，x64；Windows ARM64 目前不支持原生安装）：
 irm https://raw.githubusercontent.com/zvision755/Bili2NotebookLM/main/install.ps1 | iex
 ```
 
-脚本会先打印"将要做什么"，自动装 uv（官方安装器）、缺失的 ffmpeg（macOS 用 Homebrew，Linux 用 apt/dnf/pacman/zypper，Windows 用 winget；需要 sudo 时会先问你），再用 uv 装出 `bili2nb` / `bili2notebooklm` 两个命令（不需要自己装 Python 或 git），最后运行 `bili2nb doctor`。它**不会**替你登录 Google：装完后你自己运行 `bili2nb setup`。想让安装脚本顺便把某个文件夹设为工作目录，加 `--work-dir 目录`（PowerShell：`-WorkDir 目录`）；它只记录这个目录，不登录。
+脚本会先打印"将要做什么"，自动装 uv（官方安装器）、缺失的 ffmpeg（macOS 自动下载已签名的静态版放进 `~/.local/share/bili2nb/tools`，不需要 Homebrew；Linux 用 apt/dnf/pacman/zypper，Windows 用 winget；需要 sudo 时会先问你），再用 uv 装出 `bili2nb` / `bili2notebooklm` 两个命令（不需要自己装 Python 或 git），最后运行 `bili2nb doctor`。它**不会**替你登录 Google：装完后你自己运行 `bili2nb setup`。想让安装脚本顺便把某个文件夹设为工作目录，加 `--work-dir 目录`（PowerShell：`-WorkDir 目录`）；它只记录这个目录，不登录。
 
 - 想先看清楚再跑：先下载 `install.sh`（或 `install.ps1`），读完后运行；加 `--dry-run`（PowerShell：`-DryRun`）只打印计划、不做任何改动。
 - 不想被询问：加 `--yes`（`-Yes`）；不想让脚本动系统包：加 `--no-system-packages`（`-NoSystemPackages`）。通过管道传参数：`... | sh -s -- --yes`。
@@ -68,7 +68,8 @@ bili2nb BV1VV4y1V7Pz
 ### macOS（终端）
 
 ```bash
-# 1. 安装 uv、ffmpeg、git（用 Homebrew；没有 Homebrew 先装：https://brew.sh）
+# 1. 安装 uv、ffmpeg、git（手动路线用 Homebrew；没有 Homebrew 先装：https://brew.sh。
+#    想免 Homebrew：用上面的一键安装，它会自己下载 ffmpeg）
 brew install uv ffmpeg git
 
 # 2. 获取代码并安装（装成全局命令，不需要激活虚拟环境）
@@ -111,14 +112,14 @@ bili2nb doctor                    # 随时检查环境；加 --online 会真实�
 ### 常见问题
 
 - **提示找不到 `bili2nb` 命令**：执行过 `uv tool update-shell` 后要**重新打开终端**；仍不行就运行 `uv tool dir --bin` 看命令装在哪，把那个目录加进 PATH。
-- **`bili2nb doctor` 报 ffmpeg 缺失**：装完 ffmpeg 要重新打开终端，让 PATH 生效。
+- **`bili2nb doctor` 报 ffmpeg 缺失 / 命令一开始就提示 `[TOOL_MISSING]`**：macOS 重新运行安装器（它会自动下载 ffmpeg；需要代理上网时先在终端开好代理），或 `brew install ffmpeg`；用 Homebrew/winget 装完要重新打开终端让 PATH 生效。
 - **更新到新版本**：`git pull`，然后 `uv tool install --force . --overrides overrides.txt`。
 - **卸载**：`uv tool uninstall bili2nb`（登录状态在 `~/.notebooklm`，工作目录里是任务记录，需要时可手动删除）。
 - Windows / Linux 目前主要靠自动测试（GitHub Actions）验证，真实登录与导入欢迎反馈问题。
 
 ## 安装说明（详细）
 
-需要：[uv](https://docs.astral.sh/uv/) 和 `ffmpeg`（macOS：`brew install ffmpeg`；Windows：`winget install ffmpeg`，装完重开终端）。
+需要：[uv](https://docs.astral.sh/uv/) 和 `ffmpeg`（macOS：重新运行安装器会自动下载，或 `brew install ffmpeg`；Windows：`winget install ffmpeg`，装完重开终端）。
 
 ```bash
 cd Bili2NotebookLM
@@ -247,7 +248,7 @@ BILI2NB_LANG=en bili2nb doctor        # 只这一条命令强制英文（Windows
 | 类别 | 依赖 | 说明 |
 |---|---|---|
 | Python | **≥ 3.11** | 完整测试在 CI 的 3.11 与 3.12 上通过（Ubuntu、Windows；macOS 为 3.12）；`uv tool install` 默认会选 3.14，Ubuntu 的 README 安装块实测以 3.14.4 安装并通过 `doctor` 与 smoke，开发机另用 3.14.7 跑过完整测试；3.13 / 3.15 未实测 |
-| 系统工具 | **ffmpeg + ffprobe**（实测 9.0.2） | 用于音频校验/必要时转码；不会随 Python 包安装，需自行装 |
+| 系统工具 | **ffmpeg + ffprobe**（实测 9.0.2） | 用于音频校验/必要时转码；不会随 Python 包安装；macOS 的一键安装会自动下载，也可自行装（先查 PATH，再查 `~/.local/share/bili2nb/tools`） |
 | B 站下载 | `yt-dlp`（Python 包，锁定 2026.10.26，要求 ≥ 2026.1.1） | 作为库调用，**不需要单独装 yt-dlp 命令**；B 站改版时升级它即可 |
 | NotebookLM | `notebooklm-py[browser,impersonate]` **==0.8.6**（非官方，MIT） | 带 playwright（仅登录用）和 curl_cffi（上传必须）；`--browser chrome` 用系统 Chrome，无需下载浏览器 |
 | 画面处理 | `opencv-python-headless`、`numpy`、`scenedetect` | 见下 |

@@ -53,7 +53,8 @@ sh install.sh --uninstall
 | uv 工具目录（`uv tool dir`）下的 `bili2nb` 环境 | 每次安装 | `sh install.sh --uninstall` |
 | `~/.local/bin/bili2nb`、`bili2notebooklm`（及 uv 自己，若是脚本装的） | 每次安装 | 同上；uv 可手动删 |
 | shell 启动文件（如 `~/.zshenv`）里追加一行 PATH | 仅当 uv 的 bin 目录不在 PATH | 删除其中 `# uv` 开头的几行 |
-| Homebrew 的 ffmpeg | 仅当 ffmpeg 缺失 | `brew uninstall ffmpeg` |
+| Homebrew 的 ffmpeg | 仅当 ffmpeg 缺失且有 Homebrew | `brew uninstall ffmpeg` |
+| `~/.local/share/bili2nb/tools/`（下载的 ffmpeg + ffprobe） | 仅当 ffmpeg 缺失（无 Homebrew，或 brew 失败） | `sh install.sh --uninstall`（会删除并说明）或手动删除该目录 |
 
 不会改动：Google 登录状态、工作目录和任务库、系统网络/代理设置。
 

@@ -31,5 +31,5 @@
 Windows 上会额外安装少量平台依赖（如 `colorama`，BSD-3-Clause），同样由测试检查。
 
 ## 需要知道的两点
-1. **FFmpeg**：`ffmpeg` / `ffprobe` 不是 Python 依赖，由用户自行安装并通过命令行调用，本项目**不分发** FFmpeg。另外，`opencv-python-headless` 的预编译 wheel 内部捆绑了 FFmpeg 动态库（LGPL 系列），其包元数据声明为 Apache-2.0；这些库随 wheel 由 PyPI 分发，本项目不另行分发。若你自行打包再分发（例如制作单文件可执行程序），需要单独核对 LGPL 的合规义务。
+1. **FFmpeg**：`ffmpeg` / `ffprobe` 不是 Python 依赖，由用户自行安装并通过命令行调用，本项目**不分发** FFmpeg。**第三方声明（macOS 安装器）**：`install.sh` 在 macOS 上没有 ffmpeg 时，会在用户机器上从 <https://ffmpeg.martin-riedl.de>（Martin Riedl）**下载**（不是本项目再分发）静态编译的 ffmpeg/ffprobe 9.0.2；该构建启用 `--enable-gpl --enable-version3`，适用 **GNU GPL v3**（FFmpeg 及其内置库的许可证与源码获取方式见发布者网站和 <https://ffmpeg.org/legal.html>）。本项目代码仍是 MIT，只以独立进程调用这两个可执行文件。另外，`opencv-python-headless` 的预编译 wheel 内部捆绑了 FFmpeg 动态库（LGPL 系列），其包元数据声明为 Apache-2.0；这些库随 wheel 由 PyPI 分发，本项目不另行分发。若你自行打包再分发（例如制作单文件可执行程序），需要单独核对 LGPL 的合规义务。
 2. **非官方 API**：`notebooklm-py` 使用未公开的 Google 接口，许可证为 MIT，但使用该接口本身可能违反 Google 的服务条款，见 [SECURITY.md](../SECURITY.md)。

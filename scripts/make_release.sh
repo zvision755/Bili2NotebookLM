@@ -83,7 +83,12 @@ Bili2NotebookLM 一键安装（macOS，Apple 芯片 / Intel）  源码版本 @RE
 装完后：bili2nb setup（登录 Google，用系统 Chrome/Edge，不下载浏览器）
         已经在安装时设了工作目录的，用 bili2nb auth login 只做登录即可。
 使用：bili2nb <B站链接或BV号>
-卸载：sh install.sh --uninstall（不删工作目录和 Google 登录状态）
+卸载：sh install.sh --uninstall（不删工作目录和 Google 登录状态；会删掉安装器下载的 ffmpeg 文件夹）
+
+ffmpeg：电脑上没有 ffmpeg 时，安装器会自己下载（不需要 Homebrew）：来自 ffmpeg.martin-riedl.de 的
+  已签名静态版 ffmpeg + ffprobe 9.0.2（GPLv3，约 57-68 MB），核对固定的 SHA-256 后放进
+  ~/.local/share/bili2nb/tools（不用 sudo，不改 PATH）。需要代理上网的话，先在终端里开好代理。
+  如果安装结束时出现"bili2nb 还【没有】准备好"，说明 ffmpeg 没装上：联网后重新双击 install.command 即可。
 EOF
 
 sed "s/@REV@/$REV/" > "$OUT/macos/README.txt" <<'EOF'
@@ -103,7 +108,14 @@ Or, in Terminal, from this folder:
 After installing: bili2nb setup   (signs in to Google using your own Chrome/Edge; no browser is downloaded)
         If you already set the work directory during the install, bili2nb auth login does just the sign-in.
 Use:       bili2nb <Bilibili URL or BV id>
-Uninstall: sh install.sh --uninstall   (keeps the work directory and your Google sign-in)
+Uninstall: sh install.sh --uninstall   (keeps the work directory and your Google sign-in;
+           removes the ffmpeg folder the installer downloaded)
+
+ffmpeg: if this Mac has no ffmpeg the installer downloads it itself (no Homebrew needed): signed static
+  ffmpeg + ffprobe 9.0.2 (GPLv3, about 57-68 MB) from ffmpeg.martin-riedl.de, checked against a pinned SHA-256
+  and placed in ~/.local/share/bili2nb/tools (no sudo, no PATH change). If your network needs a proxy, turn it
+  on in the terminal first. If the install ends with "bili2nb is NOT ready yet", ffmpeg did not get installed:
+  get online and double-click install.command again.
 
 The prompts follow your system language (Chinese or English); set BILI2NB_LANG=en or zh to force one.
 EOF

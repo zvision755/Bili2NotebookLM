@@ -43,7 +43,7 @@ irm https://raw.githubusercontent.com/zvision755/Bili2NotebookLM/main/install.ps
 
 1. 识别系统与架构；不支持的组合给出提示并退出（见退出码）。
 2. 缺 `uv` 就下载并运行 uv 官方安装器（`https://astral.sh/uv/install.sh` / `install.ps1`），并设 `UV_NO_MODIFY_PATH=1`，让 PATH 只在第 5 步统一修改一次。
-3. 缺 `ffmpeg`/`ffprobe` 就用系统包管理器装：macOS `brew install ffmpeg`（没有 Homebrew 只给说明，不替你装 Homebrew）；Linux 用 `apt-get`（`ffmpeg` + `fonts-wqy-microhei`）/ `dnf`（`ffmpeg-free` + `wqy-microhei-fonts`）/ `pacman`（`ffmpeg` + `wqy-microhei`）/ `zypper`（`ffmpeg` + `wqy-microhei-fonts`）；其他发行版或没有 sudo/root 时给出手动步骤；Windows `winget install --id Gyan.FFmpeg -e`。执行前**先打印整份计划并要求确认**（`--yes` 跳过）；没有终端又没给 `--yes` 就直接退出（退出码 3），什么都不改。除 ffmpeg 的系统包安装外不需要 sudo/管理员，改动只发生在用户级目录；ffmpeg 已存在就跳过。失败时会列出"这次已经改了什么"和回滚办法。
+3. 缺 `ffmpeg`/`ffprobe` 就装：**macOS**：有 Homebrew 先 `brew install ffmpeg`，没有 Homebrew 或 brew 失败就**自己下载**静态版（见下"macOS 的 ffmpeg 下载"），不需要 Homebrew；Linux 用 `apt-get`（`ffmpeg` + `fonts-wqy-microhei`）/ `dnf`（`ffmpeg-free` + `wqy-microhei-fonts`）/ `pacman`（`ffmpeg` + `wqy-microhei`）/ `zypper`（`ffmpeg` + `wqy-microhei-fonts`）；其他发行版或没有 sudo/root 时给出手动步骤；Windows `winget install --id Gyan.FFmpeg -e`。执行前**先打印整份计划并要求确认**（`--yes` 跳过）；没有终端又没给 `--yes` 就直接退出（退出码 3），什么都不改。除 ffmpeg 的系统包安装外不需要 sudo/管理员，改动只发生在用户级目录；ffmpeg 已存在就跳过。失败时会列出"这次已经改了什么"和回滚办法。
 4. `uv tool install --force --refresh --python 3.12 --overrides <临时文件> <来源>`：隔离环境，Python 由 uv 提供，**不需要系统 Python 和 git**。
 5. 若 `uv tool dir --bin` 不在 PATH，运行 `uv tool update-shell`（追加一行 PATH 到 shell 启动文件，如 `~/.zshenv`、`~/.bashrc`、`~/.profile`；Windows 改用户 PATH），并提示重新打开终端。
 6. 运行 `bili2nb doctor`，提示下一步 `bili2nb setup`。
@@ -64,8 +64,9 @@ irm https://raw.githubusercontent.com/zvision755/Bili2NotebookLM/main/install.ps
 | 11 | 缺权限（需要 root 但既不是 root 也没有 sudo；未做任何改动） |
 | 12 | 网络失败（下载 uv 安装器） |
 | 13 | 安装失败（uv、`uv tool install`、PATH 等） |
-| 14 | 已安装，但 `bili2nb doctor` 报告了必须修复的问题（如 ffmpeg 缺失） |
+| 14 | 已安装，但 bili2nb **还没准备好**：`bili2nb doctor` 报告了必须修复的问题，或 ffmpeg/ffprobe 仍缺失（如下载失败、`--no-system-packages`）；脚本最后打印醒目的双语提示块 |
 | 15 | 已安装，但 `--work-dir` / `-WorkDir` 那一步（`bili2nb setup ... --no-login`）失败 |
+| 16 | 下载的 ffmpeg 压缩包与脚本里固定的 SHA-256 不符（macOS；没有解压、没有使用，什么都没装进去） |
 
 ### 来源方式：归档 URL，而不是 `git+https`
 
@@ -116,7 +117,7 @@ sh install.sh --uninstall        # 或：uv tool uninstall bili2nb
 .\install.ps1 -Uninstall         # 或：uv tool uninstall bili2nb
 ```
 
-只移除 `bili2nb` / `bili2notebooklm` 命令。**有意保留**：工作目录和任务库（`bili2nb doctor` 会显示路径）、Google 登录状态（`~/.notebooklm`，建议同时在 Google 账号里撤销授权）、uv 本身、ffmpeg 和字体、PATH 里已加的那一行。脚本末尾会打印这些位置和手动清理方法。
+移除 `bili2nb` / `bili2notebooklm` 命令，并删除安装器下载的私有 ffmpeg 文件夹 `~/.local/share/bili2nb/tools`（会说明）。**有意保留**：工作目录和任务库（`bili2nb doctor` 会显示路径）、Google 登录状态（`~/.notebooklm`，建议同时在 Google 账号里撤销授权）、uv 本身、Homebrew/系统包管理器装的 ffmpeg 和字体、PATH 里已加的那一行。脚本末尾会打印这些位置和手动清理方法。
 
 ## 测试证据
 
@@ -136,7 +137,9 @@ sh install.sh --uninstall        # 或：uv tool uninstall bili2nb
 - 上表中"未验证"的项目都要在真实机器上跑过才能改成"已验证"。
 - 默认来源是分支归档，未固定提交；发布标签后应改用标签并考虑校验。
 - `curl | sh` 本质上要求信任脚本来源；这是为什么脚本保持短小、可读，并支持"先下载再运行"。
-- macOS 没有 Homebrew 时脚本不会代装 Homebrew。
+- 脚本不会代装 Homebrew；macOS 上不再需要它（ffmpeg 自己下载）。
+- macOS ffmpeg 下载**只在本机 arm64 + 临时目录里实测过**（真实下载、SHA-256 与发布者的 `.sha256` 一致、二进制能运行）；没有在"没有 Homebrew 的全新 Mac"上完整跑过安装，x86_64 版只核对了校验和、签名与架构，没有运行过。
+- Intel（amd64）的发布版构建，发布者说 2027 年 1 月起不再提供：之后 x86_64 的固定版本仍可下载（URL 带版本号），但不会有更新。
 - Windows 上 `winget` 装完 ffmpeg 后 PATH 可能需要新终端才生效；脚本会刷新当前会话的 PATH，但这条路径未经真实验证。
 - 安装脚本只验证到 `bili2nb doctor`；真实登录与导入不在其范围内（仍是 macOS 已真实验证，Windows/Linux 未验证）。
 
@@ -190,3 +193,21 @@ sh install.sh --uninstall        # 或：uv tool uninstall bili2nb
 | 11 | `-Uninstall` 移除两个命令，且不动工作目录/`.notebooklm` | — |
 | 12 | 用户名含中文/空格时全流程可用（若你的账户是这样） | Python、uv、临时目录对非 ASCII 路径的处理 |
 | 13 | （仅 ARM64）默认拒绝退出码 10；`-AllowX64Emulation` 实验路径 | x64 Python 在 ARM 上的模拟 |
+
+## macOS 的 ffmpeg 下载
+
+| 项目 | 内容 |
+|---|---|
+| 何时 | 本机既没有 PATH 上的 `ffmpeg`/`ffprobe`，私有目录里也没有；有 Homebrew 时先 `brew install ffmpeg`，失败再下载 |
+| 来源 | `https://ffmpeg.martin-riedl.de/download/macos/<arm64 或 amd64>/<构建号>_9.0.2/{ffmpeg,ffprobe}.zip`（版本和 SHA-256 写死在 `install.sh`，arm64 与 x86_64 各一组原生构建，Apple 芯片不需要 Rosetta） |
+| 发布者 / 许可证 | Martin Riedl；构建配置含 `--enable-gpl --enable-version3`，即 **GPLv3**；本项目只在安装时下载、不分发 |
+| 签名 | 二进制用 Developer ID（Martin Riedl，TeamID KU3N25YGLU）签名；发布者说明 zip 已签名、安装器 pkg 另做公证 |
+| 最低 macOS | 12（Mach-O `minos 12.0`） |
+| 大小 | arm64 约 57 MB，x86_64 约 68 MB（两个 zip 合计） |
+| 位置 | `~/.local/share/bili2nb/tools/`（与工作目录无关；环境变量 `BILI2NB_TOOLS_DIR` 可改，仅供高级用法/测试）。选这里而不是 `~/Library/Application Support`：路径无空格、与 `~/.local/bin` 同一族，且不会和可由用户移动的工作目录混在一起 |
+| 校验 | 先核对固定的 SHA-256，再解压；不一致重下一次，仍不一致 → 退出码 16，不解压不使用；解压后分别运行 `-version` 冒烟测试，通过才换进目标目录 |
+| 权限 | 不用 sudo，不改系统目录，不改 PATH；bili2nb 自己在 PATH 之后查这个目录（`doctor` 会显示用的是哪一份） |
+| 网络 | 该站偶尔中途断开，脚本用 `curl -C -` 续传最多 8 次；失败不阻止安装，但结尾会打印"bili2nb 还没有准备好"。需要代理时先在终端里开好（curl 认 `https_proxy` / `ALL_PROXY`） |
+| `--dry-run` | 计划里写明主机、版本、大小、目标目录，什么都不下载 |
+| `--no-system-packages` | 不下载（结尾提示还缺 ffmpeg，退出码 14） |
+| `--uninstall` | 删除该目录并说明 |

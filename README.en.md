@@ -31,7 +31,7 @@ Windows (PowerShell, x64; native install on Windows ARM64 is not supported yet):
 irm https://raw.githubusercontent.com/zvision755/Bili2NotebookLM/main/install.ps1 | iex
 ```
 
-The script first prints what it is about to do, then installs uv (the official installer) and a missing ffmpeg (Homebrew on macOS, apt/dnf/pacman/zypper on Linux, winget on Windows; it asks first when sudo is needed), then uses uv to install the `bili2nb` / `bili2notebooklm` commands (you need neither Python nor git), and finally runs `bili2nb doctor`. It does **not** sign in to Google for you: run `bili2nb setup` yourself afterwards. To have the installer also set a folder as the work directory, add `--work-dir DIR` (PowerShell: `-WorkDir DIR`); it only records the folder and does not sign in.
+The script first prints what it is about to do, then installs uv (the official installer) and a missing ffmpeg (on macOS it downloads a signed static build into `~/.local/share/bili2nb/tools`, no Homebrew needed; apt/dnf/pacman/zypper on Linux, winget on Windows; it asks first when sudo is needed), then uses uv to install the `bili2nb` / `bili2notebooklm` commands (you need neither Python nor git), and finally runs `bili2nb doctor`. It does **not** sign in to Google for you: run `bili2nb setup` yourself afterwards. To have the installer also set a folder as the work directory, add `--work-dir DIR` (PowerShell: `-WorkDir DIR`); it only records the folder and does not sign in.
 
 - To read it before running it: download `install.sh` (or `install.ps1`) first; add `--dry-run` (PowerShell: `-DryRun`) to only print the plan and change nothing.
 - To skip the questions add `--yes` (`-Yes`); to keep the script away from system packages add `--no-system-packages` (`-NoSystemPackages`). Passing options through a pipe: `... | sh -s -- --yes`.
@@ -68,7 +68,8 @@ Sign-in works the same on all three systems: it automatically uses the **system 
 ### macOS (Terminal)
 
 ```bash
-# 1. Install uv, ffmpeg and git (with Homebrew; if you do not have it, install it first: https://brew.sh)
+# 1. Install uv, ffmpeg and git (manual route uses Homebrew; if you do not have it, install it first: https://brew.sh.
+#    To avoid Homebrew use the one-click installer above, which downloads ffmpeg itself)
 brew install uv ffmpeg git
 
 # 2. Get the code and install it (as a global command; no virtual environment to activate)
@@ -111,14 +112,14 @@ bili2nb doctor                    # check the environment any time; --online mak
 ### Troubleshooting
 
 - **`bili2nb` command not found**: after `uv tool update-shell` you must **reopen the terminal**; if that is not enough, run `uv tool dir --bin` to see where the command was installed and add that folder to PATH.
-- **`bili2nb doctor` says ffmpeg is missing**: reopen the terminal after installing ffmpeg so PATH takes effect.
+- **`bili2nb doctor` says ffmpeg is missing / a command stops at once with `[TOOL_MISSING]`**: on macOS re-run the installer (it downloads ffmpeg; turn your proxy on in the terminal first if you need one), or `brew install ffmpeg`; after Homebrew/winget reopen the terminal so PATH takes effect.
 - **Update to a new version**: `git pull`, then `uv tool install --force . --overrides overrides.txt`.
 - **Uninstall**: `uv tool uninstall bili2nb` (the sign-in state lives in `~/.notebooklm`, the work directory holds job records; delete them by hand if you want).
 - Windows / Linux are currently verified mainly by automated tests (GitHub Actions); reports from real sign-in and import runs are welcome.
 
 ## Installation details
 
-You need [uv](https://docs.astral.sh/uv/) and `ffmpeg` (macOS: `brew install ffmpeg`; Windows: `winget install ffmpeg`, then reopen the terminal).
+You need [uv](https://docs.astral.sh/uv/) and `ffmpeg` (macOS: re-running the installer downloads it, or `brew install ffmpeg`; Windows: `winget install ffmpeg`, then reopen the terminal).
 
 ```bash
 cd Bili2NotebookLM
@@ -247,7 +248,7 @@ The `--json` output keys and the error / status codes are identical in both lang
 | Category | Dependency | Notes |
 |---|---|---|
 | Python | **≥ 3.11** | The full test suite passes in CI on 3.11 and 3.12 (Ubuntu, Windows; 3.12 on macOS); `uv tool install` picks 3.14 by default, the README install block on Ubuntu was verified with 3.14.4 passing `doctor` and a smoke test, and the dev machine also ran the full tests on 3.14.7; 3.13 / 3.15 not tried |
-| System tools | **ffmpeg + ffprobe** (tried with 9.0.2) | Used to check the audio and transcode when necessary; not installed with the Python package, install it yourself |
+| System tools | **ffmpeg + ffprobe** (tried with 9.0.2) | Used to check the audio and transcode when necessary; not installed with the Python package; the macOS one-click installer downloads it, or install it yourself (PATH is checked first, then `~/.local/share/bili2nb/tools`) |
 | Bilibili download | `yt-dlp` (Python package, locked at 2026.10.26, requires ≥ 2026.1.1) | Used as a library, **no separate yt-dlp command needed**; upgrade it when Bilibili changes |
 | NotebookLM | `notebooklm-py[browser,impersonate]` **==0.8.6** (unofficial, MIT) | Brings playwright (sign-in only) and curl_cffi (required for uploads); `--browser chrome` uses the system Chrome, no download |
 | Image processing | `opencv-python-headless`, `numpy`, `scenedetect` | See below |
