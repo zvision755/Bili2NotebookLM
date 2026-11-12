@@ -57,7 +57,7 @@ def _macos_apple_language() -> str | None:
     """First entry of AppleLanguages (e.g. 'zh-Hans-CN'), or None. Runs at most once per process."""
     try:
         r = subprocess.run(["defaults", "read", "-g", "AppleLanguages"], capture_output=True,
-                           text=True, timeout=2, check=False)
+                           text=True, encoding="utf-8", timeout=2, check=False)
     except (OSError, subprocess.SubprocessError):
         return None
     for line in r.stdout.splitlines():
