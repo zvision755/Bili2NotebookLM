@@ -142,7 +142,7 @@ sh install.sh --uninstall        # 或：uv tool uninstall bili2nb
 
 ## 双击安装包（`scripts/make_release.sh`）
 
-给不想开终端的人：`sh scripts/make_release.sh` 从**已提交的 HEAD**（`git archive`，前缀 `bili2nb-src/`，不含未提交改动）重建 `release/{macos,linux,windows}`，`release/` 已被 git 排除，不推送。每个文件夹里是同一份 `bili2nb-src.zip` + 安装脚本 + `说明.txt`：macOS 另有 `install.command`（可执行位），Windows 另有 `install.bat`（CRLF）；Windows 的 `说明.txt` 是 UTF-8 带 BOM + CRLF，其余为 LF。`--out DIR` 可改输出位置（只替换其下这三个子目录）。
+给不想开终端的人：`sh scripts/make_release.sh` 从**已提交的 HEAD**（`git archive`，前缀 `bili2nb-src/`，不含未提交改动）重建 `release/{macos,linux,windows}`，`release/` 已被 git 排除，不推送。每个文件夹里是同一份 `bili2nb-src.zip` + 安装脚本 + `说明.txt`（中文）+ `README.txt`（同样内容的英文版）：macOS 另有 `install.command`（可执行位），Windows 另有 `install.bat`（CRLF）；Windows 的 `说明.txt` 是 UTF-8 带 BOM + CRLF，Windows 的 `README.txt` 是纯 ASCII + CRLF（无需 BOM），其余为 LF。`--out DIR` 可改输出位置（只替换其下这三个子目录）。
 
 **工作目录询问**：用户在新机器上从来不会选工作目录，最后落在隐藏的默认位置。所以包装脚本只做转发——`install.command` 运行 `sh ./install.sh --source ./bili2nb-src.zip --offer-work-dir "$PWD"`，`install.bat` 运行 `install.ps1 ... -OfferWorkDir "%~dp0."`——由安装脚本自己在打印计划**之前**问：
 
@@ -151,6 +151,8 @@ sh install.sh --uninstall        # 或：uv tool uninstall bili2nb
 - 已经配置过工作目录：先显示当前的并说明回答 N 保持不变；本文件夹已经就是当前工作目录则不再问。
 - **y** → 等同 `--work-dir <本文件夹>`（写进计划第 7 步，装完后运行 `bili2nb setup --work-dir ... --no-login`）。
 - **N / 直接回车** → 不带它安装，并提示：可以把**整个文件夹**（不能只拿包装脚本，它需要旁边的安装脚本和 `bili2nb-src.zip`）移到想要的位置再双击一次，或装完后运行 `bili2nb setup`。
+
+**问答语言**：只有这一段问答有中英两个版本，安装脚本其余输出一律是英文。规则与 CLI 相同：环境变量 `BILI2NB_LANG`（`en` / `zh`，不分大小写，`zh_CN`、`en_US` 之类也认）优先；否则 `install.sh` 依次看 `LC_ALL` > `LC_MESSAGES` > `LANG`（以 `zh` 开头 = 中文），三者都没设或是 `C` / `POSIX` 时，在 macOS 上再读 `defaults read -g AppleLanguages` 的第一项；`install.ps1` 看 Windows 界面语言（`Get-UICulture`）。其余一律英文。`install.ps1` 必须保持纯 ASCII，所以中文版用 `\uXXXX` 转义写在源码里（`L '<中文转义>' '<English>'`），英文版是普通文本。
 
 选择由安装脚本而不是包装脚本来问，原因：① 此时 bili2nb 还没装，没法用它查询配置，而 `config.json` 位置固定，脚本直接读一个路径即可（macOS/Linux 用 `sed`，Windows 用 `ConvertFrom-Json`，后者能正确处理中文路径）；② `.bat` 里处理 JSON、中文和引号很脆弱，包装脚本因此保持单行转发；③ 问答、计划和确认在同一处，`--dry-run` 与单元测试都能覆盖。`%~dp0.`（而不是 `%~dp0`）是为了避免结尾反斜杠吃掉右引号；路径含空格、中文都已测试（macOS 用沙盒垫片做端到端；Windows 部分**未在真实机器验证**）。
 

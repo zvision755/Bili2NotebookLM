@@ -5,9 +5,10 @@
 #
 # Everything comes from the COMMITTED HEAD (`git archive`), never from the working tree, so the
 # result is reproducible and uncommitted edits cannot leak into a hand-out. Each folder holds:
-#   macos/    install.sh  install.command  bili2nb-src.zip  说明.txt
-#   linux/    install.sh                   bili2nb-src.zip  说明.txt
-#   windows/  install.ps1 install.bat      bili2nb-src.zip  说明.txt   (.bat CRLF; txt UTF-8 BOM + CRLF)
+#   macos/    install.sh  install.command  bili2nb-src.zip  说明.txt  README.txt
+#   linux/    install.sh                   bili2nb-src.zip  说明.txt  README.txt
+#   windows/  install.ps1 install.bat      bili2nb-src.zip  说明.txt  README.txt
+#             (.bat CRLF; 说明.txt UTF-8 BOM + CRLF; README.txt = the same text in English: ASCII, CRLF on Windows)
 # The wrappers ask once whether to make their own folder the work directory (install.sh /
 # install.ps1 do the asking via --offer-work-dir / -OfferWorkDir, see docs/INSTALLER.md).
 # It also packs each folder as <DIR>/Bili2NotebookLM-<platform>.zip (top-level folder of the same
@@ -85,6 +86,28 @@ Bili2NotebookLM 一键安装（macOS，Apple 芯片 / Intel）  源码版本 @RE
 卸载：sh install.sh --uninstall（不删工作目录和 Google 登录状态）
 EOF
 
+sed "s/@REV@/$REV/" > "$OUT/macos/README.txt" <<'EOF'
+Bili2NotebookLM one-click install (macOS, Apple silicon / Intel)   source revision @REV@
+
+Install: double-click install.command in Finder (if macOS blocks it the first time: right-click, Open).
+  1) It first asks: use THIS folder as the work directory? [y/N]
+     The work directory holds job records and temporary files.
+     y = use this folder. If a work directory is already set, the current one is shown first; answer N to keep it.
+     N = leave it. To keep it somewhere else: move the WHOLE folder (not just install.command, which needs
+         install.sh and bili2nb-src.zip next to it) to where you want it and double-click again;
+         or run bili2nb setup after installing to choose another one.
+  2) It then prints the install plan and continues only after you type y.
+Or, in Terminal, from this folder:
+    sh install.sh --source ./bili2nb-src.zip
+    (to set the work directory directly add --work-dir DIR; to only see the plan add --dry-run)
+After installing: bili2nb setup   (signs in to Google using your own Chrome/Edge; no browser is downloaded)
+        If you already set the work directory during the install, bili2nb auth login does just the sign-in.
+Use:       bili2nb <Bilibili URL or BV id>
+Uninstall: sh install.sh --uninstall   (keeps the work directory and your Google sign-in)
+
+The prompts follow your system language (Chinese or English); set BILI2NB_LANG=en or zh to force one.
+EOF
+
 # ---- Linux ------------------------------------------------------------------------------------
 git show HEAD:install.sh > "$OUT/linux/install.sh"
 chmod 755 "$OUT/linux/install.sh"
@@ -101,6 +124,23 @@ Bili2NotebookLM 一键安装（Linux，x86_64 / aarch64；未真实验证）  �
         已经在安装时设了工作目录的，用 bili2nb auth login 只做登录即可。
 使用：bili2nb <B站链接或BV号>
 卸载：sh install.sh --uninstall（不删工作目录和 Google 登录状态）
+EOF
+
+sed "s/@REV@/$REV/" > "$OUT/linux/README.txt" <<'EOF'
+Bili2NotebookLM one-click install (Linux, x86_64 / aarch64; not verified on real hardware)   source revision @REV@
+
+Install: in a terminal, from this folder:
+    sh install.sh --source ./bili2nb-src.zip
+The script prints its plan first and continues only after you type y. To only see the plan add --dry-run
+To make a folder the work directory (job records and temporary files) add --work-dir DIR
+    e.g.: sh install.sh --source ./bili2nb-src.zip --work-dir ~/bili2nb
+    It only records the folder and does not sign in; without it the system default location is used.
+After installing: bili2nb setup   (signs in to Google using your own Chrome/Edge; no browser is downloaded)
+        If you already set the work directory during the install, bili2nb auth login does just the sign-in.
+Use:       bili2nb <Bilibili URL or BV id>
+Uninstall: sh install.sh --uninstall   (keeps the work directory and your Google sign-in)
+
+The prompts follow your system language (Chinese or English); set BILI2NB_LANG=en or zh to force one.
 EOF
 
 # ---- Windows (install.ps1 stays byte-identical to HEAD: LF, ASCII) -----------------------------
@@ -137,6 +177,29 @@ Bili2NotebookLM 一键安装（Windows 10/11 x64；ARM64 暂不支持）  源码
 卸载：powershell -NoProfile -ExecutionPolicy Bypass -File .\install.ps1 -Uninstall（不删工作目录和 Google 登录状态）
 EOF
 } > "$OUT/windows/说明.txt"
+
+sed "s/@REV@/$REV/" <<'EOF' | crlf > "$OUT/windows/README.txt"
+Bili2NotebookLM one-click install (Windows 10/11 x64; ARM64 is not supported yet)   source revision @REV@
+
+Install: double-click install.bat
+  1) It first asks: use THIS folder as the work directory? [y/N]
+     The work directory holds job records and temporary files.
+     y = use this folder. If a work directory is already set, the current one is shown first; answer N to keep it.
+     N = leave it. To keep it somewhere else: move the WHOLE folder (not just install.bat, which needs
+         install.ps1 and bili2nb-src.zip next to it) to where you want it and double-click again;
+         or run bili2nb setup after installing to choose another one.
+  2) It then prints the install plan and continues only after you type y.
+Or, in PowerShell, from this folder:
+    powershell -NoProfile -ExecutionPolicy Bypass -File .\install.ps1 -Source .\bili2nb-src.zip
+    (to set the work directory directly add -WorkDir DIR; to only see the plan add -DryRun)
+No administrator rights needed. After installing, open a NEW terminal: bili2nb setup
+    (signs in to Google using your own Edge/Chrome). If you already set the work directory during the
+    install, bili2nb auth login does just the sign-in.
+Use:       bili2nb <Bilibili URL or BV id>
+Uninstall: powershell -NoProfile -ExecutionPolicy Bypass -File .\install.ps1 -Uninstall   (keeps the work directory and your Google sign-in)
+
+The prompts follow your Windows display language (Chinese or English); set BILI2NB_LANG=en or zh to force one.
+EOF
 
 # ---- one zip per platform ---------------------------------------------------------------------
 # python's zipfile (not `zip`): it flags non-ASCII names as UTF-8, so 说明.txt is not garbled by

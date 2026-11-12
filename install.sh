@@ -298,6 +298,30 @@ current_work_dir() { # prints the work dir saved by an earlier `bili2nb setup`, 
   sed -n 's/.*"work_dir"[[:space:]]*:[[:space:]]*"\([^"]*\)".*/\1/p' "$f" | head -n 1
 }
 
+# Language of the work-directory question: BILI2NB_LANG (en|zh*) if set, else LC_ALL > LC_MESSAGES > LANG
+# (zh* -> Chinese), else on macOS the first AppleLanguages entry (Terminal often leaves LANG unset).
+# Everything else in this installer is English in both languages.
+use_zh() {
+  case "${BILI2NB_LANG:-}" in
+    [zZ][hH]*) return 0 ;;
+    [eE][nN]*) return 1 ;;
+  esac
+  lang_v=""
+  for lang_c in "${LC_ALL:-}" "${LC_MESSAGES:-}" "${LANG:-}"; do
+    if [ -n "$lang_c" ]; then lang_v=$lang_c; break; fi
+  done
+  case "$lang_v" in
+    ""|C|POSIX|C.*)
+      if [ "$(uname -s 2>/dev/null)" = Darwin ]; then
+        lang_v=$(defaults read -g AppleLanguages 2>/dev/null | sed -n 's/^[[:space:](]*"\{0,1\}\([A-Za-z-]*\).*/\1/p' | sed -n '/./{p;q;}')
+      fi ;;
+  esac
+  case "$lang_v" in [zZ][hH]*) return 0 ;; esac
+  return 1
+}
+# L 'zh text' 'en text' -> the one for the chosen language
+L() { if use_zh; then printf '%s' "$1"; else printf '%s' "$2"; fi; }
+
 # Used by the double-click wrapper: ask whether the wrapper's own folder should be the work dir.
 offer_work_dir() {
   [ -n "$OFFER_DIR" ] && [ -z "$WORK_DIR" ] || return 0
@@ -307,21 +331,24 @@ offer_work_dir() {
     return 0
   fi
   if [ -n "$cur" ] && [ "$cur" = "$OFFER_DIR" ]; then
-    say "本文件夹已经是当前工作目录，无需更改。"; return 0
+    say "$(L "本文件夹已经是当前工作目录，无需更改。" "This folder is already the current work directory; nothing to change.")"; return 0
   fi
   if ! { : <"$TTY_DEV"; } 2>/dev/null; then
-    say "（没有终端可以提问：工作目录保持不变。需要时运行 bili2nb setup。）"; return 0
+    say "$(L "（没有终端可以提问：工作目录保持不变。需要时运行 bili2nb setup。）" "(No terminal to ask on: the work directory stays as it is. Run bili2nb setup to change it.)")"; return 0
   fi
   say ""
-  if [ -n "$cur" ]; then say "当前已设置的工作目录：$cur（回答 N 会保持它不变）"; fi
-  printf '把本文件夹 %s 设为工作目录吗？[y/N] ' "$OFFER_DIR"
+  if [ -n "$cur" ]; then
+    say "$(L "当前已设置的工作目录：$cur（回答 N 会保持它不变）" "Current work directory: $cur (answering N keeps it unchanged)")"
+  fi
+  # shellcheck disable=SC2059  # the format is one of two fixed strings
+  printf "$(L '把本文件夹 %s 设为工作目录吗？[y/N] ' 'Use this folder, %s, as the work directory? [y/N] ')" "$OFFER_DIR"
   ans=""
   read -r ans <"$TTY_DEV" || ans=""
   case "$ans" in
     y|Y|yes|YES) WORK_DIR=$OFFER_DIR ;;
-    *) say "不设置工作目录：安装后保持现状（没设置过就用系统默认位置）。"
-       say "想把工作目录放到别处：把【整个文件夹】（不能只拿 install.command 或 install.sh，它们需要旁边的"
-       say "安装脚本和 bili2nb-src.zip）移到想要的位置，再双击一次；或者安装后运行：bili2nb setup" ;;
+    *) say "$(L "不设置工作目录：安装后保持现状（没设置过就用系统默认位置）。" "Work directory not set: it stays as it is after the install (the system default if you never set one).")"
+       say "$(L "想把工作目录放到别处：把【整个文件夹】（不能只拿 install.command 或 install.sh，它们需要旁边的" "To keep it somewhere else: move the WHOLE folder (not just install.command or install.sh, which need")"
+       say "$(L "安装脚本和 bili2nb-src.zip）移到想要的位置，再双击一次；或者安装后运行：bili2nb setup" "the install script and bili2nb-src.zip next to them) to where you want it and double-click again; or run after installing: bili2nb setup")" ;;
   esac
   say ""
 }

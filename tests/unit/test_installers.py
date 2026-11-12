@@ -84,6 +84,7 @@ exit 0
             "HOME": str(self.home),
             "PATH": str(self.bin) + (os.pathsep + path_extra if path_extra else ""),
             "LANG": "C",
+            "BILI2NB_LANG": "zh",  # the work-dir question is asserted in Chinese; English tests override
             "TERM": "dumb",
         }
         e.update(env or {})
@@ -475,6 +476,43 @@ def test_offer_shows_the_current_work_dir_and_n_keeps_it(sbx, tmp_path):
     assert (home / "config.json").read_text(encoding="utf-8").startswith('{"work_dir": "/somewhere')
 
 
+_CJK_RE = __import__("re").compile("[一-鿿]")
+
+
+def _offer_lang(sbx, tmp_path, answer, env):
+    return _offer(sbx, tmp_path, answer, env=env, offer=tmp_path / "plain dir")
+
+
+def test_offer_in_english_has_no_chinese_at_all(sbx, tmp_path):
+    r, d = _offer_lang(sbx, tmp_path, "n\n", {"BILI2NB_LANG": "en", "LANG": "zh_CN.UTF-8"})
+    assert r.returncode == 0, _out(r)
+    assert f"Use this folder, {d}, as the work directory? [y/N]" in r.stdout
+    assert "move the WHOLE folder" in r.stdout and "bili2nb setup" in r.stdout
+    assert not _CJK_RE.findall(r.stdout + r.stderr)
+
+
+def test_offer_in_english_yes_still_sets_the_work_dir(sbx, tmp_path):
+    r, d = _offer_lang(sbx, tmp_path, "y\n", {"BILI2NB_LANG": "en"})
+    assert r.returncode == 0, _out(r)
+    assert f"bili2nb setup --work-dir {d} --no-login" in sbx.calls()
+    assert not _CJK_RE.findall(r.stdout + r.stderr)
+
+
+@pytest.mark.parametrize("env,chinese", [
+    ({"BILI2NB_LANG": "", "LANG": "zh_CN.UTF-8"}, True),
+    ({"BILI2NB_LANG": "", "LANG": "en_US.UTF-8"}, False),
+    ({"BILI2NB_LANG": "", "LANG": "zh_CN.UTF-8", "LC_ALL": "en_US.UTF-8"}, False),
+    ({"BILI2NB_LANG": "", "LANG": "en_US.UTF-8", "LC_MESSAGES": "zh_CN.UTF-8"}, True),
+    ({"BILI2NB_LANG": "ZH_cn", "LANG": "en_US.UTF-8"}, True),
+    ({"BILI2NB_LANG": "", "LANG": "C"}, False),
+])
+def test_offer_language_follows_the_env_rule(sbx, tmp_path, env, chinese):
+    r, _ = _offer_lang(sbx, tmp_path, "n\n", env)
+    assert r.returncode == 0, _out(r)
+    assert ("整个文件夹" in r.stdout) is chinese
+    assert ("move the WHOLE folder" in r.stdout) is (not chinese)
+
+
 def test_offer_for_the_folder_that_is_already_the_work_dir_does_not_ask(sbx, tmp_path):
     home = tmp_path / "b2n-home"
     home.mkdir()
@@ -657,6 +695,19 @@ def test_install_ps1_refuses_non_windows():
     assert r.returncode == 10 and "install.sh" in r.stderr
 
 
+def test_install_ps1_work_dir_question_follows_the_language_rule():
+    text = INSTALL_PS1.read_text(encoding="ascii")
+    assert "function Test-Zh" in text and "BILI2NB_LANG" in text and "Get-UICulture" in text
+    assert "function L([string]$Zh, [string]$En)" in text
+    # every (L '<escaped zh>' '<english>') pair: zh side \u-escaped, English side plain ASCII with the same {0} slots
+    pairs = re.findall(r"\(L '((?:\\u[0-9a-f]{4}|[^'])*)' '([^']*)'\)", text)
+    assert len(pairs) == 7
+    for zh, en in pairs:
+        assert "\\u" in zh and en and "\\u" not in en
+        assert ("{0}" in zh) == ("{0}" in en)
+    assert "Use this folder, {0}, as the work directory? [y/N]" in text
+
+
 def test_install_ps1_is_ascii_only():
     # Windows PowerShell 5.1 reads a BOM-less file as ANSI, so any non-ASCII byte would corrupt it.
     raw = INSTALL_PS1.read_bytes()
@@ -810,9 +861,9 @@ def test_make_release_syntax_and_args():
 def test_make_release_file_list(release_dir):
     got = {d.name: sorted(f.name for f in d.iterdir()) for d in release_dir.iterdir() if d.is_dir()}
     assert got == {
-        "macos": sorted(["install.sh", "install.command", "bili2nb-src.zip", "说明.txt"]),
-        "linux": sorted(["install.sh", "bili2nb-src.zip", "说明.txt"]),
-        "windows": sorted(["install.ps1", "install.bat", "bili2nb-src.zip", "说明.txt"]),
+        "macos": sorted(["install.sh", "install.command", "bili2nb-src.zip", "说明.txt", "README.txt"]),
+        "linux": sorted(["install.sh", "bili2nb-src.zip", "说明.txt", "README.txt"]),
+        "windows": sorted(["install.ps1", "install.bat", "bili2nb-src.zip", "说明.txt", "README.txt"]),
     }
 
 
@@ -874,6 +925,24 @@ def test_make_release_windows_encodings(release_dir):
         assert not raw.startswith(b"\xef\xbb\xbf") and b"\r" not in raw
         raw.decode("utf-8")
     assert b"\r" not in (release_dir / "macos" / "install.command").read_bytes()
+    win_readme = (release_dir / "windows" / "README.txt").read_bytes()
+    assert win_readme.isascii() and not win_readme.startswith(b"\xef\xbb\xbf"), "English README: plain ASCII"
+    assert b"\r\n" in win_readme and not re.search(rb"(?<!\r)\n", win_readme), "CRLF only"
+    for d in ("macos", "linux"):
+        raw = (release_dir / d / "README.txt").read_bytes()
+        assert raw.isascii() and b"\r" not in raw
+
+
+@posix_only
+@needs_head
+def test_make_release_english_readme_mirrors_the_chinese_one(release_dir):
+    for d, needle in (("macos", "install.command"), ("linux", "--work-dir"), ("windows", "-WorkDir")):
+        text = (release_dir / d / "README.txt").read_text(encoding="ascii")
+        assert not _CJK_RE.findall(text) and "@REV@" not in text and "@" not in text
+        assert re.search(r"source revision [0-9a-f]{7,}", text) and needle in text
+        assert "BILI2NB_LANG" in text and "bili2nb setup" in text and "--uninstall" in text.replace("-Uninstall", "--uninstall")
+    assert "WHOLE folder" in (release_dir / "macos" / "README.txt").read_text()
+    assert "WHOLE folder" in (release_dir / "windows" / "README.txt").read_text()
 
 
 @posix_only

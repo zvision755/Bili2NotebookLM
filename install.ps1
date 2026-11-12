@@ -153,6 +153,16 @@ function Get-FullDir([string]$Path) {
 }
 
 function U([string]$Escaped) { return [regex]::Unescape($Escaped) }   # keeps this file ASCII-only
+# Language of the work-directory question only (the rest of this installer is English): BILI2NB_LANG
+# (en | zh*) if set, else the Windows UI language (zh* -> Chinese), else English.
+function Test-Zh {
+  $v = $env:BILI2NB_LANG
+  if (-not $v -or $v -notmatch '^(?i)(zh|en)') {
+    try { $v = (Get-UICulture).Name } catch { $v = '' }
+  }
+  return ($v -match '^(?i)zh')
+}
+function L([string]$Zh, [string]$En) { if (Test-Zh) { return (U $Zh) } else { return $En } }   # $Zh is \u-escaped, so this file stays ASCII
 
 function Get-CurrentWorkDir {
   # Work dir saved by an earlier `bili2nb setup` (same location rules as src/bili2nb/config.py).
@@ -295,18 +305,18 @@ Left in place on purpose (delete by hand only if you want them gone):
     if ($dry) {
       $offerNote = "dry run: would ask whether to use $offerDir as the work directory (not asked now)"
     } elseif ($cur -and ($cur.TrimEnd('\') -ieq $offerDir.TrimEnd('\'))) {
-      Say (U '\u672c\u6587\u4ef6\u5939\u5df2\u7ecf\u662f\u5f53\u524d\u5de5\u4f5c\u76ee\u5f55\uff0c\u65e0\u9700\u66f4\u6539\u3002')
+      Say (L '\u672c\u6587\u4ef6\u5939\u5df2\u7ecf\u662f\u5f53\u524d\u5de5\u4f5c\u76ee\u5f55\uff0c\u65e0\u9700\u66f4\u6539\u3002' 'This folder is already the current work directory; nothing to change.')
     } elseif (-not ([Environment]::UserInteractive -and -not [Console]::IsInputRedirected)) {
-      Say (U '\uff08\u6ca1\u6709\u7ec8\u7aef\u53ef\u4ee5\u63d0\u95ee\uff1a\u5de5\u4f5c\u76ee\u5f55\u4fdd\u6301\u4e0d\u53d8\u3002\u9700\u8981\u65f6\u8fd0\u884c bili2nb setup\u3002\uff09')
+      Say (L '\uff08\u6ca1\u6709\u7ec8\u7aef\u53ef\u4ee5\u63d0\u95ee\uff1a\u5de5\u4f5c\u76ee\u5f55\u4fdd\u6301\u4e0d\u53d8\u3002\u9700\u8981\u65f6\u8fd0\u884c bili2nb setup\u3002\uff09' '(No terminal to ask on: the work directory stays as it is. Run bili2nb setup to change it.)')
     } else {
       Say ''
-      if ($cur) { Say ((U '\u5f53\u524d\u5df2\u8bbe\u7f6e\u7684\u5de5\u4f5c\u76ee\u5f55\uff1a{0}\uff08\u56de\u7b54 N \u4f1a\u4fdd\u6301\u5b83\u4e0d\u53d8\uff09') -f $cur) }
-      $ans = Read-Host ((U '\u628a\u672c\u6587\u4ef6\u5939 {0} \u8bbe\u4e3a\u5de5\u4f5c\u76ee\u5f55\u5417\uff1f[y/N]') -f $offerDir)
+      if ($cur) { Say ((L '\u5f53\u524d\u5df2\u8bbe\u7f6e\u7684\u5de5\u4f5c\u76ee\u5f55\uff1a{0}\uff08\u56de\u7b54 N \u4f1a\u4fdd\u6301\u5b83\u4e0d\u53d8\uff09' 'Current work directory: {0} (answering N keeps it unchanged)') -f $cur) }
+      $ans = Read-Host ((L '\u628a\u672c\u6587\u4ef6\u5939 {0} \u8bbe\u4e3a\u5de5\u4f5c\u76ee\u5f55\u5417\uff1f[y/N]' 'Use this folder, {0}, as the work directory? [y/N]') -f $offerDir)
       if ($ans -match '^(y|yes)$') { $wd = $offerDir }
       else {
-        Say (U '\u4e0d\u8bbe\u7f6e\u5de5\u4f5c\u76ee\u5f55\uff1a\u5b89\u88c5\u540e\u4fdd\u6301\u73b0\u72b6\uff08\u6ca1\u8bbe\u7f6e\u8fc7\u5c31\u7528\u7cfb\u7edf\u9ed8\u8ba4\u4f4d\u7f6e\uff09\u3002')
-        Say (U '\u60f3\u628a\u5de5\u4f5c\u76ee\u5f55\u653e\u5230\u522b\u5904\uff1a\u628a\u3010\u6574\u4e2a\u6587\u4ef6\u5939\u3011\uff08\u4e0d\u80fd\u53ea\u62ff install.bat \u6216 install.ps1\uff0c\u5b83\u4eec\u9700\u8981\u65c1\u8fb9\u7684')
-        Say (U '\u5b89\u88c5\u811a\u672c\u548c bili2nb-src.zip\uff09\u79fb\u5230\u60f3\u8981\u7684\u4f4d\u7f6e\uff0c\u518d\u53cc\u51fb\u4e00\u6b21\uff1b\u6216\u8005\u5b89\u88c5\u540e\u8fd0\u884c\uff1abili2nb setup')
+        Say (L '\u4e0d\u8bbe\u7f6e\u5de5\u4f5c\u76ee\u5f55\uff1a\u5b89\u88c5\u540e\u4fdd\u6301\u73b0\u72b6\uff08\u6ca1\u8bbe\u7f6e\u8fc7\u5c31\u7528\u7cfb\u7edf\u9ed8\u8ba4\u4f4d\u7f6e\uff09\u3002' 'Work directory not set: it stays as it is after the install (the system default if you never set one).')
+        Say (L '\u60f3\u628a\u5de5\u4f5c\u76ee\u5f55\u653e\u5230\u522b\u5904\uff1a\u628a\u3010\u6574\u4e2a\u6587\u4ef6\u5939\u3011\uff08\u4e0d\u80fd\u53ea\u62ff install.bat \u6216 install.ps1\uff0c\u5b83\u4eec\u9700\u8981\u65c1\u8fb9\u7684' 'To keep it somewhere else: move the WHOLE folder (not just install.bat or install.ps1, which need')
+        Say (L '\u5b89\u88c5\u811a\u672c\u548c bili2nb-src.zip\uff09\u79fb\u5230\u60f3\u8981\u7684\u4f4d\u7f6e\uff0c\u518d\u53cc\u51fb\u4e00\u6b21\uff1b\u6216\u8005\u5b89\u88c5\u540e\u8fd0\u884c\uff1abili2nb setup' 'the install script and bili2nb-src.zip next to them) to where you want it and double-click again; or run after installing: bili2nb setup')
       }
       Say ''
     }
