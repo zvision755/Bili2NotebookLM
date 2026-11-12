@@ -43,3 +43,15 @@ _ANSI = _re.compile(r"\x1b\[[0-9;]*[A-Za-z]")
 def plain(text: str) -> str:
     """Strip ANSI colour codes (Typer forces colour on GitHub Actions) before asserting on help."""
     return _ANSI.sub("", text)
+
+
+@pytest.fixture(autouse=True)
+def _default_language_zh(monkeypatch):
+    """The suite's assertions are written against the Chinese text; English runs opt in explicitly
+    (monkeypatch.setenv("BILI2NB_LANG", "en") or the `lang_en` fixture)."""
+    monkeypatch.setenv("BILI2NB_LANG", "zh")
+
+
+@pytest.fixture
+def lang_en(monkeypatch):
+    monkeypatch.setenv("BILI2NB_LANG", "en")
