@@ -5,10 +5,16 @@ well-known local paths - no network). Playwright's bundled Chromium (~170 MB dow
 when the user asks for it (`--browser chromium`) or explicitly agrees after no system browser was
 found; we never download it silently. `--browser chrome|msedge` stay as explicit choices.
 
-Login never destroys an existing good login: the SDK persists whatever Google cookies it saw at the
-moment the app host showed a SID - even without `__Secure-1PSIDTS` - and would overwrite a working
-`storage_state.json`. We snapshot that file first, validate the result (cookie NAMES only; values are
-never read into messages or logs) and restore the snapshot unless the capture is complete.
+Every login starts from a FRESH isolated browser profile. A persistent profile that still holds a
+previous Google session makes the SDK see a SID at once, capture it within seconds and close the
+window with an incomplete cookie set (verified on a real Mac: no `__Secure-1PSIDTS`; retries / heals
+/ re-capture on that profile did not help, a brand-new profile worked first time). The old profile is
+renamed aside (`browser_profile.bili2nb-old`), never deleted until the new login is verified.
+
+Login also never destroys an existing good login: the SDK would overwrite a working
+`storage_state.json` with whatever it captured. We snapshot that file first, validate the result
+(cookie NAMES only; values are never read into messages or logs) and restore the snapshot unless the
+capture is complete.
 """
 
 from __future__ import annotations
@@ -18,7 +24,6 @@ import os
 import shutil
 import subprocess
 import sys
-import time
 from collections.abc import Callable
 from pathlib import Path
 
@@ -33,14 +38,7 @@ BACKUP_SUFFIX = ".bili2nb-bak"
 # Imported when possible so we follow the SDK; this literal is only the fallback.
 _FALLBACK_REQUIRED_COOKIES = frozenset({"SID", "__Secure-1PSIDTS"})
 
-# Completing a capture that has SID but no __Secure-1PSIDTS. The SDK's heal is ONE
-# `POST accounts.google.com/RotateCookies` made from the saved cookies; it only fires when SID and a
-# secondary binding (OSID, or APISID+SAPISID) are already saved. Bounded: few tries, short gaps.
-HEAL_ATTEMPTS = 3
-HEAL_INTERVAL_SEC = 5.0
-HEAL_BUDGET_SEC = 60.0
-HEAL_CALL_TIMEOUT_SEC = 60
-MAX_RECAPTURES = 1  # extra SDK login runs on the SAME browser profile when heal cannot apply
+OLD_PROFILE_SUFFIX = ".bili2nb-old"  # the ONLY directory name we ever rename-to / delete
 
 _PROBE = (
     "import os, sys\n"
@@ -169,21 +167,6 @@ def missing_cookies(path: Path) -> list[str]:
     return sorted(required_cookies() - cookie_names(path))
 
 
-def can_heal(names: set[str]) -> bool:
-    """Would the SDK's RotateCookies heal even fire? (SDK rule: SID + OSID, or SID + APISID + SAPISID.)
-
-    Without these it declines BEFORE any network call, so retrying it is pointless.
-    """
-    if "SID" not in names:
-        return False
-    try:
-        from notebooklm._auth.cookie_policy import _has_rotatable_secondary_binding
-
-        return bool(_has_rotatable_secondary_binding(set(names)))
-    except (ImportError, AttributeError):  # private import; same rule as SDK 0.8.6
-        return "OSID" in names or {"APISID", "SAPISID"} <= names
-
-
 def _chmod600(path: Path) -> None:
     try:
         os.chmod(path, 0o600)
@@ -224,54 +207,102 @@ class StorageGuard:
         self.backup.unlink(missing_ok=True)
 
 
+def browser_profile_dir() -> Path:
+    """The SDK's isolated login browser profile for the active profile."""
+    from notebooklm import paths
+
+    return paths.get_browser_profile_dir(os.environ.get("NOTEBOOKLM_PROFILE") or None)
+
+
+class ProfileSwap:
+    """Give one login a fresh browser profile; keep the old one aside until the login is verified.
+
+    Safety: we only ever rename/delete `<live>` (the SDK's own browser_profile, on failure) and
+    `<live>.bili2nb-old` (our name). Both must be real directories, not symlinks, directly inside the
+    resolved profile directory. Anything else - e.g. a user-made `browser_profile.old` - is never touched.
+    """
+
+    def __init__(self, live: Path):
+        self.live = Path(live)
+        self.old = self.live.with_name(self.live.name + OLD_PROFILE_SUFFIX)
+        self.moved = False
+
+    def _check(self) -> None:
+        try:
+            parent = self.live.parent.resolve()
+            ok = self.old.name == self.live.name + OLD_PROFILE_SUFFIX and self.live.name not in ("", ".", "..")
+            for p in (self.live, self.old):
+                if p.is_symlink() or (p.exists() and not p.is_dir()) or p.parent.resolve() != parent:
+                    ok = False
+        except (OSError, RuntimeError):
+            ok = False
+        if not ok:
+            raise Bili2nbError(
+                "AUTH_REQUIRED",
+                "登录用的浏览器目录不是普通目录（是符号链接或位置异常），为安全起见没有改动任何东西。"
+                "请检查 ~/.notebooklm/profiles 下的 browser_profile，或联系维护者。",
+                extra={"reason": "unsafe_browser_profile"},
+            )
+
+    def _rmtree(self, p: Path) -> None:
+        self._check()
+        if p.exists():
+            shutil.rmtree(p)
+
+    def begin(self, *, login_ok: bool) -> None:
+        """Recover a leftover from a crashed run, then move the current profile aside.
+
+        Leftover rule: a `.bili2nb-old` exists only if an earlier run died before finishing. Put it
+        back when the current `browser_profile` is missing or there is no complete login on disk
+        (`login_ok` False); otherwise the earlier run did finish its login, so just drop it.
+        """
+        self._check()
+        if self.old.exists():
+            if not self.live.exists() or not login_ok:
+                self._rmtree(self.live)
+                self.old.rename(self.live)
+            else:
+                self._rmtree(self.old)
+        if self.live.exists():
+            self.live.rename(self.old)
+            self.moved = True
+
+    def restore(self) -> None:
+        """Login failed: discard the half-made profile and bring the previous one back."""
+        if not self.moved:
+            return
+        self._rmtree(self.live)
+        self.old.rename(self.live)
+        self.moved = False
+
+    def commit(self) -> None:
+        """Login verified: the previous profile is no longer needed."""
+        if self.moved:
+            self._rmtree(self.old)
+            self.moved = False
+
+
 def _incomplete_error(guard: StorageGuard, detail: str) -> Bili2nbError:
     kept = ("原有登录状态保持不变。" if guard.existed
             else "本次没有保存任何登录状态。")
     return Bili2nbError(
         "AUTH_REQUIRED",
         f"登录没有完成（{detail}），{kept}"
-        "请重新运行 `bili2nb auth login`：登录后请让浏览器停在 NotebookLM 页面几秒、不要手动关闭窗口；"
-        "若窗口自己关了，先退出所有 Chrome / Edge 窗口再试。" + _alternatives(),
+        "请重新运行 `bili2nb auth login`；登录页出现后请完成登录，并等待 NotebookLM 首页完整显示，"
+        "不要手动关闭窗口。若窗口自己关了，先退出所有 Chrome / Edge 窗口再试。" + _alternatives(),
         extra={"reason": "login_not_completed"},
     )
 
 
-_sleep = time.sleep  # seams for tests
-_monotonic = time.monotonic
-
-
-def _heal_saved_state(path: Path) -> bool:
-    """Bounded attempts to complete a saved capture via the SDK (`notebooklm auth refresh`).
-
-    This goes online (Google RotateCookies). Output is captured and discarded: only fixed messages
-    are shown, never anything the SDK printed.
-    """
-    cmd = [sys.executable, "-m", "notebooklm", "auth", "refresh", "--quiet"]
-    deadline = _monotonic() + HEAL_BUDGET_SEC
-    for i in range(1, HEAL_ATTEMPTS + 1):
-        _say(f"正在补全登录凭据…（第 {i}/{HEAL_ATTEMPTS} 次）")
-        try:
-            _run(cmd, capture_output=True, text=True, timeout=HEAL_CALL_TIMEOUT_SEC)
-        except (OSError, subprocess.TimeoutExpired):
-            pass
-        if not missing_cookies(path):
-            return True
-        if i == HEAL_ATTEMPTS or _monotonic() + HEAL_INTERVAL_SEC >= deadline:
-            break
-        _sleep(HEAL_INTERVAL_SEC)
-    return False
-
-
 def run_login(browser: str | None = None, timeout_sec: int = 300) -> None:
-    """Run the SDK's interactive browser login. The USER signs in; we never see the cookies.
+    """Run the SDK's interactive browser login in a fresh profile. The USER signs in; we never see cookies.
 
     `browser=None` means "the system browser"; with none installed this raises (it never downloads
     Chromium on its own - that needs `--browser chromium` or the consent in `login_with_fallback`).
 
-    What the SDK saves is only a CANDIDATE until it has the required cookies. If __Secure-1PSIDTS is
-    missing: run the SDK heal when it can apply; otherwise re-run the SDK login once on the same
-    browser profile (it keeps the Google session). Only a still-incomplete result restores the
-    snapshot of the previous login.
+    Flow: snapshot storage_state.json -> move the old browser profile aside -> SDK login (fresh
+    profile) -> require the SDK's cookie set -> commit (drop old profile + snapshot). Any failure
+    (incomplete capture, closed browser, timeout, Ctrl-C) restores both the old login and old profile.
     """
     if browser is None:
         browser = default_browser()
@@ -291,31 +322,25 @@ def run_login(browser: str | None = None, timeout_sec: int = 300) -> None:
         "--browser", browser, "--browser-timeout", str(timeout_sec),
     ]
     guard = StorageGuard(storage_path())
-    guard.snapshot()
+    guard.snapshot()  # also recovers a storage backup left by a crashed run
+    swap = ProfileSwap(browser_profile_dir())
     try:
-        for attempt in range(MAX_RECAPTURES + 1):
-            rc = _run(cmd).returncode  # inherits the terminal (interactive)
-            if rc != 0:  # closed / launch failure / timeout: nothing to complete
-                guard.restore()
-                raise _incomplete_error(
-                    guard, f"exit {rc}：浏览器没能启动、被关闭，或在 {timeout_sec} 秒内没有完成 Google 登录")
-            missing = missing_cookies(guard.path)
-            if not missing:
-                break
-            if can_heal(cookie_names(guard.path)) and _heal_saved_state(guard.path):
-                break
-            if attempt < MAX_RECAPTURES:
-                _say("登录凭据还不完整；浏览器 profile 里已保留 Google 会话，正在用同一个浏览器再捕获一次…")
-                continue
-            guard.restore()
+        swap.begin(login_ok=not missing_cookies(guard.path))
+        rc = _run(cmd).returncode  # inherits the terminal (interactive)
+        if rc != 0:  # closed / launch failure / timeout
+            raise _incomplete_error(
+                guard, f"exit {rc}：浏览器没能启动、被关闭，或在 {timeout_sec} 秒内没有完成 Google 登录")
+        missing = missing_cookies(guard.path)
+        if missing:
             raise _incomplete_error(guard, "没有拿到完整的登录 Cookie：缺少 " + "、".join(missing))
-    except BaseException:  # incl. Ctrl-C: never leave a half-written login behind
-        if missing_cookies(guard.path):
-            guard.restore()  # no-op when already restored
-        else:
-            guard.discard()
+    except BaseException:  # incl. Ctrl-C: never leave a half-made login or profile behind
+        try:
+            guard.restore()
+        finally:
+            swap.restore()
         raise
     guard.discard()
+    swap.commit()
 
 
 def login_with_fallback(

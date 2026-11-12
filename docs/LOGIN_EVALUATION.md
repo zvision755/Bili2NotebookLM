@@ -1,6 +1,6 @@
-# 登录方案评估（V1.2.6）
+# 登录方案评估（V1.2.6 → V1.2.8）
 
-> 范围：`bili2nb setup` / `bili2nb auth login` 用哪个浏览器、登录失败如何不破坏已有登录。依据是对 notebooklm-py **0.8.6** 源码（`_browser/browser_capture.py`、`_auth/cookie_policy.py`）的阅读；**没有做任何真实 Google 登录**，所以"根因"是源码推断，不是实测结论。
+> 范围：`bili2nb setup` / `bili2nb auth login` 用哪个浏览器、登录失败如何不破坏已有登录、闪退的根因。依据是对 notebooklm-py **0.8.6** 源码（`_browser/browser_capture.py`、`_auth/cookie_policy.py`）的阅读，以及用户在真实 Mac 上的验证（§2）。开发会话本身没有做过任何真实 Google 登录。
 
 ## 1. 事件（用户在 macOS 上的真实首次登录）
 
@@ -9,42 +9,31 @@
 3. 用户点击登录后浏览器"闪退"；SDK 仍然保存了不完整的 Cookie：`Saved the captured session, but it has no usable __Secure-1PSIDTS`。
 4. 预检 NotebookLM 报 `AUTH_REQUIRED (RequiredCookieValidationError)`；**原先可用的 `storage_state.json` 被覆盖**。
 
-## 2. C：SDK 是怎么登录的，"闪退"最可能是什么
+## 2. C：SDK 是怎么登录的，"闪退"的真实根因
 
-SDK 登录实现（`run_browser_capture`）：
+SDK 登录实现（`run_browser_capture`，0.8.6）：
 
-- `playwright.chromium.launch_persistent_context(user_data_dir=<profile>/browser_profile, channel="chrome"|"msedge", headless=False, args=["--disable-blink-features=AutomationControlled", "--password-store=basic"], ignore_default_args=["--enable-automation"])`。即：用 Playwright 控制一个**独立 profile** 的系统 Chrome，隐藏自动化标志，不是用户日常的 profile。
-- 判定"登录完成"的条件只有：页面落在 NotebookLM 主机 **并且** 该 URL 的 Cookie 里有 `SID`（有意不要求 PSIDTS，注释里写的是"Passive login navigations can withhold PSIDTS despite SID"）。
-- 一旦满足就立刻抓取 Cookie、过滤、尝试一次内存里的 `__Secure-1PSIDTS` 修复（`heal_captured_state`，需联网 RotateCookies）。**修复失败也照样写盘**（只打 warning）——这是设计：之后由磁盘恢复路径重试。写盘用 `replace_captured_profile`，**整份替换**原文件。
-- 抓取结束后 `finally: context.close()`，**窗口由 SDK 自己关闭**。
-- 浏览器在登录途中被用户/系统关掉：SDK 捕获 `TargetClosed`，打印 "browser window was closed during login" 并 exit 1，此时一般不写盘。
+- `playwright.chromium.launch_persistent_context(user_data_dir=<profile>/browser_profile, channel="chrome"|"msedge", headless=False, args=["--disable-blink-features=AutomationControlled", "--password-store=basic"], ignore_default_args=["--enable-automation"])`：用 Playwright 控制一个**独立 profile** 的系统 Chrome，不是用户日常 profile。
+- 判定"登录完成"：页面落在 NotebookLM 主机**并且**该 URL 的 Cookie 里有 `SID`（有意不要求 PSIDTS）。满足就立刻抓取 Cookie，尝试一次内存里的 `__Secure-1PSIDTS` 修复；**修复失败也写盘**（只打 warning），整份替换原 `storage_state.json`；然后 `context.close()`，窗口由 SDK 自己关闭。
+- 浏览器在登录途中被关：捕获 `TargetClosed`，提示窗口被关并 exit 1，一般不写盘。
 
-**结论（推断，未实测）：**
+**真机证据与根因（用户在真实 Mac 上验证，只记录现象与 cookie 名，不含任何值或账号）**
 
-1. 用户看到的"闪退"最可能是**SDK 在检测到 `SID` 的那一刻自己抓取并关闭窗口**，不是 Chrome 崩溃。Google 登录流程里 `SID` 先于 `__Secure-1PSIDTS` 出现，于是抓到的是**不完整**的 Cookie——与日志（有 SID、没有 1PSIDTS）吻合。
-2. 次要候选：Chrome 登录过程中弹出的"登录到 Chrome / 同步"等界面、Google 对自动化浏览器的拦截，也可能让窗口异常关闭；因为没有真实复现，无法排除。
-3. 与"已打开的 Chrome 冲突"关系不大：SDK 用的是独立的 `user_data_dir`，不会和日常 Chrome 抢同一个 profile；只有上一次异常退出留下的同 profile 锁才会导致启动失败（SDK 有启动失败分类提示）。
+- 第一次失败：窗口几秒就自己关闭，`Saved the captured session, but it has no usable __Secure-1PSIDTS`，随后预检 `AUTH_REQUIRED`。日志里的 `Found cookies: [...]` 列表被 `...` 截断，起初被误读成"只有 5 个 cookie"；**实际用户第一次失败写下的文件有 26 个 cookie，包含 `OSID`、`SAPISID`、`LSID`**，只是缺 `__Secure-1PSIDTS`。
+- 因此上一版文档中"真机状态缺次级绑定，所以 heal 不会发请求"的推断**是错的**，已更正。
+- 我们做过的补救在真机上**全部无效**：有次级绑定时联网补全（`notebooklm auth refresh`）补不出 PSIDTS；用同一个 profile 再捕获一次，仍是同样的 cookie 名。
+- 有效的做法：把旧的隔离 profile 改名挪开，让 SDK 用**全新的空 profile** 登录；用户在弹出的窗口里走完整登录，**一次成功**，没有任何 PSIDTS 警告，`Authentication saved` 并识别出账号。
+- 结论：旧的持久化 profile 里已经留着上一次的 Google 会话，SDK 打开页面就看到 `SID`，几秒内抓取并关窗，此时 Google 还没补发 `__Secure-1PSIDTS`；全新 profile 迫使用户走完整登录，Google 会补发全套 cookie。（这是对现象的解释，成因细节在 Google 一侧，无法进一步验证。）
 
-**我们这一层能修的（已做）：**
+**我们这一层的处理（`auth.run_login`，V1.2.8）**
 
-- 不改 SDK，在它外面加保护：登录前备份 `storage_state.json`；子进程结束后检查必需 Cookie（`SID` 与 `__Secure-1PSIDTS`，取自 SDK 的 `MINIMUM_REQUIRED_COOKIES`，导入失败时用同一字面值兜底；**只比较 Cookie 名与"值非空"，从不打印或记录值**）；不齐全、退出码非 0、Ctrl-C 都**恢复备份**（首次登录则删除不完整文件），并明确提示"登录没有完成，原有登录状态保持不变"以及重试方法（先退出所有 Chrome / Edge 窗口、登录后等 NotebookLM 首页完整显示）。崩溃遗留的备份在下次登录开始时自动恢复。
-- 不再默认下载 Chromium，避免用户遇到"下载失败 → 回退"的链路。
+1. 每次登录前先备份 `storage_state.json`；把现有 `browser_profile` **改名**为 `browser_profile.bili2nb-old`（不删除），让 SDK 用全新 profile 登录。
+2. 登录后校验必需 Cookie（`SID` 与 `__Secure-1PSIDTS`，取自 SDK 的 `MINIMUM_REQUIRED_COOKIES`；只比对名称与"值非空"，从不打印值）。
+3. 通过 → 删除 `.bili2nb-old` 与备份。不通过、退出码非 0（窗口被关/超时）、Ctrl-C → 删除半成品 profile、把旧目录改名恢复、恢复旧 `storage_state.json`，并提示"登录没有完成，原有登录状态保持不变；请重新运行，登录页出现后请完成登录并等待首页完整显示"。
+4. 崩溃遗留：下次登录开始时，若发现 `.bili2nb-old`：当前 `browser_profile` 不存在、或磁盘上没有完整登录 → 把它恢复回来；否则（上次其实登录完成了）直接删除。
+5. 安全边界：只会改名/删除 `browser_profile` 与 `browser_profile.bili2nb-old` 这两个名字；二者必须是真实目录（不是符号链接）、且解析后直接位于 profile 目录内，否则拒绝并不改动任何东西。用户手动改名留下的 `browser_profile.old` 等其他目录**绝不触碰**（可由用户自行删除）。
 
-**修不了的（如实记录）：**
-
-- SDK "SID 一出现就抓取并关窗"的时机在 SDK 内部，我们不改。若 Google 在该时刻尚未下发 `__Secure-1PSIDTS`，这次登录就会被判为未完成。此时 profile 里已保留 Google 会话，**重试通常会更快完成**（推测，需要用户在真实机器上验证）。
-- 是否存在 Google 对自动化 Chrome 的额外拦截，需要真实登录才能确认。
-
-### 2.1 SDK 的 `__Secure-1PSIDTS` 补全（heal）到底怎么触发（0.8.6 源码，真机失败后补充）
-
-真机日志：`Found cookies: OTZ, SID, __Secure-1PSID, __Secure-3PSID, HSID`（仅 5 个），SDK 说"下一条命令会从磁盘重试补全"。源码结论：
-
-- heal 不是浏览器行为，而是**一次** `POST https://accounts.google.com/RotateCookies`（`_recover_psidts_inline`），用已保存的 cookie 去换 `__Secure-1PSIDTS`。登录当时先在内存里试一次（`recover_psidts_in_memory`），失败仍写盘；之后任何会取 token 的命令（`notebooklm auth refresh` → `fetch_tokens` → `load_with_recovery`）会再试一次磁盘版。
-- 前提（全部满足才会发请求）：存在 `SID`；没有可路由的 PSIDTS；**次级绑定齐全：`OSID`，或 `APISID`+`SAPISID`**；跨进程锁与节流可用。不需要先访问 NotebookLM 页面，但需要联网访问 accounts.google.com。
-- **真机那 5 个 cookie 既没有 `OSID` 也没有 `APISID/SAPISID`**，所以 heal 在发请求之前就会放弃——"之后靠 heal 补"对这份状态**不会成功**，再多重试也没用。次级绑定 cookie 要等浏览器在登录流程后段/应用主机上才会下发，而 SDK 在刚看到 `SID` 时就抓取，之后只做两次 `goto(wait_until="commit")` 就导出，没有再等。
-- 所以 SDK 的"重试 heal"只适用于"有绑定、缺 PSIDTS"的状态。
-
-我们这层的处理（`auth.run_login`）：SDK 保存的状态只算候选；①有绑定缺 PSIDTS → 联网执行 `notebooklm auth refresh --quiet`（最多 3 次、间隔 5 秒、总时长 ≤ 60 秒，输出被丢弃，只打印"正在补全登录凭据…"）；②没有绑定 → 不做无意义的 heal，改为用**同一个浏览器 profile 再跑一次 SDK 登录**（最多 1 次；持久化 profile 里保留着 Google 会话，SDK 对"已登录的 profile"有专门的快速路径，且第一次捕获之后浏览器又访问过应用主机，能下发的 cookie 更多——这是**推断，未实测**）；③仍不齐全才恢复旧登录。浏览器被关闭/超时（退出码非 0）不重试。
+**已删除的无效逻辑：** "SDK 保存的状态当候选 → 联网补全 3 次"与"同一 profile 再捕获一次"。依据：真机日志证明两者都补不出 PSIDTS；保留只会多一次联网请求和更长的等待。
 
 ## 3. D：直接复用用户已登录的默认浏览器（仅调研，未实现）
 
@@ -90,7 +79,7 @@ SDK 登录实现（`run_browser_capture`）：
 
 ## 5. 未真实验证
 
-- 在真实 macOS / Windows 上用系统 Chrome / Edge 完成一次完整登录（需要用户手动做）。
-- 上述"SDK 自己关窗导致闪退"的推断。
+- **全新 profile 登录流程本身**（V1.2.8：每次登录换新 profile、失败恢复旧 profile）还没有在真机上按这个代码路径跑过；真机验证过的是"手动把旧 profile 改名后登录一次成功"这件事。
+- 崩溃遗留恢复、符号链接/路径异常拒绝只有离线测试，没有真机演练。
 - 无系统浏览器的干净机器上的提示流程（离线测试覆盖了逻辑，没有真实机器）。
-- Windows 检测路径（LOCALAPPDATA / ProgramFiles / ProgramFiles(x86)）和 Linux 的 `/opt/...` 路径与 Playwright 的 channel 解析一致，但未在真实 Windows / Linux 上跑过。
+- Windows 检测路径（LOCALAPPDATA / ProgramFiles / ProgramFiles(x86)）和 Linux 的 `/opt/...` 路径与 Playwright 的 channel 解析一致，但未在真实 Windows / Linux 上跑过；Windows 上 Edge 的 profile 行为同样未验证。

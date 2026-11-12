@@ -129,9 +129,10 @@
 - 闪退根因（源码推断，未实测）与"复用默认浏览器"评估见 [LOGIN_EVALUATION.md](LOGIN_EVALUATION.md)：SDK 在见到 `SID` 的瞬间抓取并**自己关闭窗口**，此时 `__Secure-1PSIDTS` 常还没下发，且它设计上仍会写盘。
 - 测试：重写 `tests/unit/test_login.py`（27 项，全部离线）。未做：真实登录验证；Windows/Linux 检测路径的真机验证。
 
-## V1.2.7：登录候选状态 + 补全 / 再捕获（2026-11-12，本地分支 `fix/login-system-browser`，未推送）
-- 起因：用户真机用新分支登录，保护生效（旧状态不变），但 SDK 只抓到 5 个 cookie（缺 `__Secure-1PSIDTS`，也缺 `OSID`/`APISID`/`SAPISID`），仍拿不到完整登录。
-- 源码结论（详见 LOGIN_EVALUATION §2.1）：heal 是一次 `RotateCookies` POST，要求已有 `SID` 与次级绑定（`OSID` 或 `APISID`+`SAPISID`）；缺绑定时在发请求之前就放弃，所以真机那份状态靠 heal **补不全**。
-- 实现：`run_login` 把 SDK 保存的状态当候选。有绑定缺 PSIDTS → 有限次 `notebooklm auth refresh --quiet`（3 次 / 间隔 5 s / 总时长 ≤ 60 s，联网，输出丢弃，提示"正在补全登录凭据…"）；没有绑定 → 同一浏览器 profile 再捕获 1 次；仍失败才恢复备份（首次登录则删除）。退出码非 0（被关闭/超时）不重试。备份逻辑保留，不打印 cookie 值。
-- 测试：`test_login.py` 增至 37 项（补全成功/失败/后续成功、时间上限、真机 5 cookie 场景走再捕获、有界、首次登录无残留、输出无 cookie 值）。
-- 未真实验证：再捕获能否真的拿到次级绑定与 PSIDTS（推断）；补全在真实网络下是否成功。
+## V1.2.8：每次登录用全新的隔离 profile（2026-11-12，本地分支 `fix/login-system-browser`，未推送）
+- 起因（真机验证，用户确认）：V1.2.7 的"候选 + 联网补全 3 次 + 同 profile 再捕获"在真机上**全部无效**——有次级绑定时也补不出 `__Secure-1PSIDTS`，再捕获仍是同样的 cookie 名。用户把旧 `browser_profile` 改名挪开、让 SDK 用全新空 profile 登录后，**一次成功**，无 PSIDTS 警告，识别出账号。
+- 更正：V1.2.7 记录的"真机只有 5 个 cookie、缺次级绑定"是误读——日志里的 `Found cookies` 列表被 `...` 截断；用户第一次失败写下的文件有 **26 个 cookie，含 `OSID`、`SAPISID`、`LSID`**，只缺 `__Secure-1PSIDTS`。
+- 根因（见 [LOGIN_EVALUATION.md](LOGIN_EVALUATION.md) §2）：旧持久化 profile 里已有上次的 Google 会话，SDK 一看到 `SID` 就抓取并关窗，Google 尚未补发 PSIDTS；全新 profile 迫使用户走完整登录，Google 补发全套。
+- 实现：`ProfileSwap`——登录前把 `browser_profile` 改名为 `browser_profile.bili2nb-old`（不删），成功校验后删除；失败/关窗/Ctrl-C 恢复旧目录并沿用 `StorageGuard` 恢复 `storage_state.json`；崩溃遗留的 `.bili2nb-old`：当前 profile 不存在或磁盘上无完整登录则恢复，否则删除。只动这两个名字，必须是真实目录（非符号链接）且解析后直接位于 profile 目录内；用户手改的 `browser_profile.old` 等绝不触碰。**删除**了无效的补全与再捕获逻辑（保留 PSIDTS 校验与 `StorageGuard`）。
+- 测试：`test_login.py` 41 项（新 profile 成功后删旧、失败/关窗/Ctrl-C 恢复、崩溃遗留三种情形、不碰非我们命名的目录、符号链接与路径逃逸拒绝、输出无 cookie 值），全套离线。
+- 未真实验证：按此代码路径的完整登录（真机验证的是手动改名后的登录）；Windows/Linux。

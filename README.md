@@ -209,7 +209,8 @@ bili2nb BV1xxxxxxxxx --part 8-27 --merge-sources
    - 默认使用本机已装的**系统浏览器**，本地检测、不联网：macOS / Linux 先 Chrome 后 Edge，Windows 先 Edge 后 Chrome；`bili2nb doctor` 的 `login-browser` 会显示检测结果。**不会下载浏览器内核。**
    - 想指定：`bili2nb auth login --browser chrome`（或 `msedge`）。
    - **检测不到 Chrome / Edge**：交互终端里会提示"请安装 Chrome 或 Edge；或明确同意后下载 Playwright Chromium（约 170 MB）"，你确认后才会下载；非交互时直接报错并给出办法，绝不静默下载。也可显式用 `--browser chromium`（下载失败时重新运行同一命令重试；需要代理先设置 `HTTPS_PROXY`）。
-   - **登录失败不会毁掉原有登录**：登录前先备份 `storage_state.json`，登录后检查必需 Cookie（含 `__Secure-1PSIDTS`）是否齐全。SDK 刚保存但缺 `__Secure-1PSIDTS` 的状态只当"候选"：条件允许时会联网做有限次补全（显示"正在补全登录凭据…"），否则用同一个浏览器 profile 再捕获一次；仍不齐全、浏览器被关闭或超时（默认 5 分钟）才视为"登录没有完成"，自动恢复原文件并提示"原有登录状态保持不变"。重新运行 `bili2nb auth login` 即可；若浏览器窗口自己关了，先退出所有 Chrome / Edge 窗口再试。
+   - **每次登录都用全新的隔离浏览器 profile**（旧的先改名为 `browser_profile.bili2nb-old`，登录成功后才删除）：真机验证过，旧 profile 里残留的 Google 会话会让 SDK 几秒内抓取并关窗、缺 `__Secure-1PSIDTS`。登录页出现后请完成登录，并等待 NotebookLM 首页完整显示，不要手动关闭窗口。
+   - **登录失败不会毁掉原有登录**：登录前备份 `storage_state.json`，登录后检查必需 Cookie（含 `__Secure-1PSIDTS`）是否齐全；不齐全、浏览器被关闭或超时（默认 5 分钟）、Ctrl-C 都视为"登录没有完成"，自动恢复原 `storage_state.json` 与旧浏览器 profile，并提示"原有登录状态保持不变"，重新运行 `bili2nb auth login` 即可。工具只会改名/删除它自己命名的目录，不会动你手动留下的其他目录。
    - Linux 需要图形桌面环境；无桌面的服务器请在有桌面的机器上登录一次。
    - 暂不支持读取你已有浏览器里的 Google 登录状态（`--browser-cookies`）：它会读取浏览器里的全部 Google Cookie，隐私面更大，且各平台的 Cookie 加密/权限问题较多，见 [登录方案评估](docs/LOGIN_EVALUATION.md)。
 

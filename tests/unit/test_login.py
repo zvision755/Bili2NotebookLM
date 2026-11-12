@@ -1,5 +1,6 @@
-"""V1.2.1 login: system browser by default (never a silent Chromium download); a failed or
-incomplete login never overwrites an existing good storage_state.json.
+"""V1.2.1 login: system browser by default (never a silent Chromium download); every login uses a
+FRESH isolated browser profile (old one renamed aside, restored on failure); a failed or incomplete
+login never overwrites an existing good storage_state.json.
 
 Nothing here starts a browser, touches the network or reads real Google credentials. Cookie files
 are synthetic and live in tmp_path.
@@ -19,10 +20,7 @@ from bili2nb.errors import Bili2nbError
 from bili2nb.notebook import auth
 
 GOOD = {"cookies": [{"name": "SID", "value": "x"}, {"name": "__Secure-1PSIDTS", "value": "y"}]}
-NO_TS = {"cookies": [{"name": "SID", "value": "x"}]}  # SID only: no secondary binding
-# The real failure seen on a Mac: 5 cookies, no PSIDTS and no OSID/APISID/SAPISID.
-REAL_FAIL = {"cookies": [{"name": n, "value": "v"} for n in ("OTZ", "SID", "__Secure-1PSID", "__Secure-3PSID", "HSID")]}
-HEALABLE = {"cookies": [{"name": n, "value": "v"} for n in ("SID", "OSID", "__Secure-1PSID")]}  # binding, no PSIDTS
+NO_TS = {"cookies": [{"name": "SID", "value": "x"}]}  # what the SDK saved in the real failure: no PSIDTS
 
 
 @pytest.fixture
@@ -38,24 +36,37 @@ def _write(path, data):
 
 
 @pytest.fixture(autouse=True)
-def _no_sleep(monkeypatch):
-    monkeypatch.setattr(auth, "_sleep", lambda s: None)
+def bp(tmp_path, monkeypatch):
+    """The (fake) SDK browser profile: <tmp>/profiles/default/browser_profile."""
+    live = tmp_path / "profiles" / "default" / "browser_profile"
+    live.parent.mkdir(parents=True)
+    monkeypatch.setattr(auth, "browser_profile_dir", lambda: live)
+    return live
+
+
+def _make_profile(path, marker):
+    path.mkdir(parents=True, exist_ok=True)
+    (path / "marker").write_text(marker, encoding="utf-8")
+
+
+def _marker(path):
+    return (path / "marker").read_text(encoding="utf-8") if (path / "marker").exists() else None
 
 
 @pytest.fixture
-def calls(monkeypatch, store):
-    """Record every subprocess. `effect()` simulates what an SDK login run writes (default: a complete
-    login); `heal_effect()` / `heal_rcs` simulate `notebooklm auth refresh` (the SDK heal)."""
-    rec: dict = {"cmds": [], "rcs": [], "effect": lambda: _write(store, GOOD),
-                 "heal_effect": None, "heal_rcs": []}
+def calls(monkeypatch, store, bp):
+    """Record every subprocess. `effect()` simulates what an SDK login run does (default: a fresh
+    browser profile appears and a complete login is saved)."""
+
+    def good():
+        assert _marker(bp) is None  # the SDK must be handed an EMPTY profile
+        _make_profile(bp, "NEW")
+        _write(store, GOOD)
+
+    rec: dict = {"cmds": [], "rcs": [], "effect": good}
 
     def fake_run(cmd, **kw):
         rec["cmds"].append(list(cmd))
-        if "refresh" in cmd:
-            assert kw.get("capture_output") is True  # SDK output is never shown
-            if rec["heal_effect"]:
-                rec["heal_effect"]()
-            return subprocess.CompletedProcess(cmd, rec["heal_rcs"].pop(0) if rec["heal_rcs"] else 0)
         if rec["effect"] and "login" in cmd:
             rec["effect"]()
         rc = rec["rcs"].pop(0) if rec["rcs"] else 0
@@ -67,10 +78,6 @@ def calls(monkeypatch, store):
 
 def _is_install(cmd):
     return cmd[-4:] == ["-m", "playwright", "install", "chromium"]
-
-
-def _refresh_cmds(rec):
-    return [c for c in rec["cmds"] if "refresh" in c]
 
 
 def _login_cmds(rec):
@@ -319,101 +326,155 @@ def test_doctor_warns_only_when_no_system_browser(monkeypatch):
     assert c["status"] == "warn" and "Chrome" in c["detail"] and "170" in c["hint"]
 
 
-# ----------------------------------------------------------------- candidate -> heal / recapture
-def test_can_heal_follows_the_sdk_precondition():
-    assert auth.can_heal({"SID", "OSID"}) and auth.can_heal({"SID", "APISID", "SAPISID"})
-    assert not auth.can_heal({"SID"}) and not auth.can_heal({"OSID"})
-    assert not auth.can_heal({"OTZ", "SID", "__Secure-1PSID", "__Secure-3PSID", "HSID"})  # the real capture
+# ----------------------------------------------------------------- fresh browser profile per login
+def _old(bp):
+    return bp.with_name(bp.name + auth.OLD_PROFILE_SUFFIX)
 
 
-def test_heal_success_commits_the_new_state(calls, store, capsys):
+def test_login_runs_in_a_fresh_profile_and_drops_the_old_one_after_success(calls, store, bp):
+    _make_profile(bp, "OLD-SESSION")
     _write(store, GOOD)
-    calls["effect"] = lambda: _write(store, HEALABLE)  # SDK saved SID + binding, no PSIDTS
-    calls["heal_effect"] = lambda: _write(store, GOOD)  # RotateCookies minted it
-    auth.run_login("chrome")
-    assert auth.missing_cookies(store) == [] and len(_login_cmds(calls)) == 1 and len(_refresh_cmds(calls)) == 1
-    assert "正在补全登录凭据" in capsys.readouterr().err
-    assert not store.with_name(store.name + auth.BACKUP_SUFFIX).exists()
+    auth.run_login("chrome")  # the default effect asserts the SDK saw an EMPTY profile
+    assert _marker(bp) == "NEW" and not _old(bp).exists()
 
 
-def test_heal_is_retried_a_bounded_number_of_times_then_old_state_is_restored(calls, store):
+def test_failed_login_restores_old_profile_and_old_login(calls, store, bp):
+    _make_profile(bp, "OLD-SESSION")
     _write(store, GOOD)
     before = store.read_bytes()
-    calls["effect"] = lambda: _write(store, HEALABLE)
-    calls["heal_rcs"] = [1, 1, 1, 1, 1]
+
+    def bad():
+        _make_profile(bp, "HALF-MADE")
+        _write(store, NO_TS)
+
+    calls["effect"] = bad
     with pytest.raises(Bili2nbError) as ei:
         auth.run_login("chrome")
-    assert len(_refresh_cmds(calls)) == auth.HEAL_ATTEMPTS * (auth.MAX_RECAPTURES + 1)
-    assert "原有登录状态保持不变" in ei.value.message and store.read_bytes() == before
+    assert _marker(bp) == "OLD-SESSION" and not _old(bp).exists() and store.read_bytes() == before
+    assert "登录页出现后请完成登录" in ei.value.message and "原有登录状态保持不变" in ei.value.message
 
 
-def test_heal_succeeding_on_a_later_attempt(calls, store):
-    calls["effect"] = lambda: _write(store, HEALABLE)
-    n = {"i": 0}
-
-    def heal():
-        n["i"] += 1
-        if n["i"] == 3:
-            _write(store, GOOD)
-
-    calls["heal_effect"] = heal
-    auth.run_login("chrome")
-    assert len(_refresh_cmds(calls)) == 3 and auth.missing_cookies(store) == []
-
-
-def test_heal_total_time_is_bounded(calls, store, monkeypatch):
-    clock = {"t": 0.0}
-    monkeypatch.setattr(auth, "_monotonic", lambda: clock["t"])
-    monkeypatch.setattr(auth, "_sleep", lambda s: clock.__setitem__("t", clock["t"] + 100))
-    calls["effect"] = lambda: _write(store, HEALABLE)
-    with pytest.raises(Bili2nbError):
-        auth.run_login("chrome")
-    assert len(_refresh_cmds(calls)) < auth.HEAL_ATTEMPTS * (auth.MAX_RECAPTURES + 1)
-
-
-def test_unhealable_capture_is_recaptured_once_without_pointless_heal(calls, store, capsys):
-    """The real failure: SID but no OSID/APISID -> the SDK heal would decline offline, so don't call it."""
-    runs = {"n": 0}
-
-    def effect():
-        runs["n"] += 1
-        _write(store, REAL_FAIL if runs["n"] == 1 else GOOD)  # 2nd run reuses the browser session
-
-    calls["effect"] = effect
-    auth.run_login("chrome")
-    assert len(_login_cmds(calls)) == 2 and not _refresh_cmds(calls)
-    assert auth.missing_cookies(store) == [] and "再捕获一次" in capsys.readouterr().err
-
-
-def test_recapture_is_bounded_and_old_state_is_restored(calls, store):
-    _write(store, GOOD)
-    before = store.read_bytes()
-    calls["effect"] = lambda: _write(store, REAL_FAIL)
-    with pytest.raises(Bili2nbError) as ei:
-        auth.run_login("chrome")
-    assert len(_login_cmds(calls)) == auth.MAX_RECAPTURES + 1 and not _refresh_cmds(calls)
-    assert store.read_bytes() == before and "__Secure-1PSIDTS" in ei.value.message
-
-
-def test_first_login_heal_failure_leaves_no_incomplete_file(calls, store):
-    calls["effect"] = lambda: _write(store, HEALABLE)
-    with pytest.raises(Bili2nbError) as ei:
-        auth.run_login("chrome")
-    assert not store.exists() and "没有保存任何登录状态" in ei.value.message
-
-
-def test_closed_browser_is_not_recaptured(calls, store):
+def test_closed_browser_restores_old_profile(calls, store, bp):
+    _make_profile(bp, "OLD-SESSION")
     _write(store, GOOD)
     calls["rcs"] = [1]
     with pytest.raises(Bili2nbError):
         auth.run_login("chrome")
-    assert len(_login_cmds(calls)) == 1
+    assert _marker(bp) == "OLD-SESSION" and not _old(bp).exists()
 
 
-def test_heal_and_recapture_output_never_contains_cookie_values(calls, store, capsys):
+def test_ctrl_c_restores_old_profile_and_login(monkeypatch, store, bp):
+    _make_profile(bp, "OLD-SESSION")
+    _write(store, GOOD)
+    before = store.read_bytes()
+
+    def interrupted(cmd, **kw):
+        _make_profile(bp, "HALF-MADE")
+        _write(store, NO_TS)
+        raise KeyboardInterrupt
+
+    monkeypatch.setattr(auth, "_run", interrupted)
+    with pytest.raises(KeyboardInterrupt):
+        auth.run_login("chrome")
+    assert _marker(bp) == "OLD-SESSION" and not _old(bp).exists() and store.read_bytes() == before
+
+
+def test_first_ever_login_has_no_old_profile_to_restore(calls, store, bp):
+    calls["effect"] = lambda: (_make_profile(bp, "NEW"), _write(store, NO_TS))
+    with pytest.raises(Bili2nbError):
+        auth.run_login("chrome")
+    assert not store.exists() and not _old(bp).exists()
+
+
+def test_old_profile_name_collision_only_deletes_our_own_name(calls, store, bp):
+    _make_profile(bp, "CURRENT")
+    _make_profile(_old(bp), "STALE-OURS")
+    _write(store, GOOD)  # a complete login exists, so the stale one is just dropped
+    auth.run_login("chrome")
+    assert _marker(bp) == "NEW" and not _old(bp).exists()
+
+
+def test_leftover_old_profile_is_restored_when_current_is_missing(store, bp):
+    _make_profile(_old(bp), "OLD-SESSION")  # crashed right after the rename
+    swap = auth.ProfileSwap(bp)
+    swap.begin(login_ok=True)
+    assert swap.moved and _marker(_old(bp)) == "OLD-SESSION" and not bp.exists()  # restored, then moved aside again
+
+
+def test_leftover_old_profile_is_restored_when_there_is_no_complete_login(store, bp):
+    _make_profile(_old(bp), "OLD-SESSION")
+    _make_profile(bp, "HALF-MADE")  # the crashed run's partial profile
+    swap = auth.ProfileSwap(bp)
+    swap.begin(login_ok=False)
+    assert _marker(_old(bp)) == "OLD-SESSION" and not bp.exists()
+    swap.restore()
+    assert _marker(bp) == "OLD-SESSION" and not _old(bp).exists()
+
+
+def test_leftover_old_profile_is_dropped_when_a_complete_login_exists(store, bp):
+    _make_profile(_old(bp), "OLD-SESSION")
+    _make_profile(bp, "FINISHED-LOGIN")
+    swap = auth.ProfileSwap(bp)
+    swap.begin(login_ok=True)
+    assert _marker(_old(bp)) == "FINISHED-LOGIN"  # current moved aside as the new "old"; leftover gone
+
+
+def test_user_made_directories_are_never_touched(calls, store, bp):
+    mine = bp.with_name("browser_profile.old")  # the user renamed one by hand
+    _make_profile(mine, "USERS-OWN")
+    _make_profile(bp, "OLD-SESSION")
+    _write(store, GOOD)
+    for effect_ok in (True, False):
+        if not effect_ok:
+            calls["effect"] = lambda: (_make_profile(bp, "X"), _write(store, NO_TS))
+            with pytest.raises(Bili2nbError):
+                auth.run_login("chrome")
+        else:
+            auth.run_login("chrome")
+        assert _marker(mine) == "USERS-OWN"
+
+
+def test_symlinked_profile_is_refused_and_nothing_is_changed(calls, store, bp, tmp_path):
+    outside = tmp_path / "elsewhere"
+    _make_profile(outside, "PRECIOUS")
+    try:
+        bp.symlink_to(outside, target_is_directory=True)
+    except (OSError, NotImplementedError):
+        pytest.skip("symlinks unavailable")
+    _write(store, GOOD)
+    with pytest.raises(Bili2nbError) as ei:
+        auth.run_login("chrome")
+    assert ei.value.extra["reason"] == "unsafe_browser_profile" and not calls["cmds"]
+    assert _marker(outside) == "PRECIOUS" and bp.is_symlink()
+
+
+def test_symlinked_old_name_is_refused(calls, store, bp, tmp_path):
+    outside = tmp_path / "elsewhere"
+    _make_profile(outside, "PRECIOUS")
+    try:
+        _old(bp).symlink_to(outside, target_is_directory=True)
+    except (OSError, NotImplementedError):
+        pytest.skip("symlinks unavailable")
+    with pytest.raises(Bili2nbError):
+        auth.run_login("chrome")
+    assert _marker(outside) == "PRECIOUS" and not calls["cmds"]
+
+
+def test_profile_path_that_escapes_its_directory_is_refused(tmp_path):
+    a, b = tmp_path / "x" / "a", tmp_path / "x" / "b"
+    a.mkdir(parents=True)
+    b.mkdir()
+    swap = auth.ProfileSwap(a / "browser_profile")
+    swap.old = b / ("browser_profile" + auth.OLD_PROFILE_SUFFIX)  # resolves into a different directory
+    with pytest.raises(Bili2nbError) as ei:
+        swap.begin(login_ok=True)
+    assert ei.value.extra["reason"] == "unsafe_browser_profile"
+
+
+def test_profile_swap_output_never_contains_cookie_values(calls, store, bp, capsys):
     secret = "SUPERSECRETVALUE123"
-    secret_state = {"cookies": [{"name": "SID", "value": secret}, {"name": "OSID", "value": secret}]}
-    calls["effect"] = lambda: _write(store, secret_state)
+    _make_profile(bp, "OLD")
+    calls["effect"] = lambda: (_make_profile(bp, "N"), _write(store, {"cookies": [{"name": "SID", "value": secret}]}))
     with pytest.raises(Bili2nbError) as ei:
         auth.run_login("chrome")
     out = capsys.readouterr()
