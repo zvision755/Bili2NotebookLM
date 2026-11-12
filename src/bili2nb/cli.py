@@ -81,6 +81,17 @@ def _fail(err: Bili2nbError, as_json: bool) -> typer.Exit:
     return typer.Exit(err.exit_code)
 
 
+def _require_tools_first(as_json: bool) -> None:
+    """ffmpeg/ffprobe are checked BEFORE anything else (login pre-check, login offer, setup, job creation):
+    a missing tool must be the first thing the user hears, not the last."""
+    from bili2nb.media import audio
+
+    try:
+        audio.require_tools()
+    except Bili2nbError as e:
+        raise _fail(e, as_json) from None
+
+
 def _make_store():
     from bili2nb.jobs.db import JobStore
 
@@ -259,6 +270,7 @@ def convert(
     """Convert locally only (no Google login): per part audio + keyframes.pdf + manifest.json."""
     from bili2nb.batch import convert_parts
 
+    _require_tools_first(as_json)
     try:
         res = convert_parts(
             normalize_input(url), output_root=output, frames_mode=frames.value, part=part,
@@ -371,6 +383,7 @@ def import_(
 ):
     """Convert and import into a NEW NotebookLM notebook (audio + keyframe PDF), wait until READY."""
 
+    _require_tools_first(as_json)
     _ensure_setup(sys.stdin.isatty() and sys.stdout.isatty() and not as_json)
 
     def go():
@@ -401,6 +414,7 @@ def status(job_id: str = typer.Argument(..., help="Job id"),
 def retry(job_id: str = typer.Argument(..., help="Job id"),
           as_json: bool = typer.Option(False, "--json", help="Single JSON object on stdout.")):
     """Resume a failed/interrupted job from its last checkpoint (no duplicate notebook/sources)."""
+    _require_tools_first(as_json)
     _emit(_guard(lambda: _make_importer().retry(job_id), as_json), as_json)
 
 
