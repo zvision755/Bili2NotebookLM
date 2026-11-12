@@ -26,7 +26,7 @@ SH = shutil.which("sh") or "/bin/sh"
 posix_only = pytest.mark.skipif(sys.platform == "win32", reason="install.sh needs a POSIX shell")
 
 BASIC_TOOLS = ["sh", "id", "grep", "sed", "cat", "dirname", "basename", "mktemp", "rm", "tr", "head",
-               "sort", "sysctl", "sw_vers", "mkdir", "cp", "chmod", "date", "env", "touch"]
+               "sort", "sysctl", "sw_vers", "mkdir", "cp", "chmod", "date", "env", "touch", "unzip", "shasum", "mv", "cut"]
 
 
 def _write_exe(path: Path, body: str) -> None:
@@ -58,6 +58,10 @@ class Sandbox:
     def recorder(self, name: str, rc: int = 0) -> None:
         self.shim(name, f'echo "{name} $*" >> "{self.log}"\nexit {rc}\n')
 
+    def fake_ffmpeg(self) -> None:
+        for name in ("ffmpeg", "ffprobe"):
+            self.shim(name, f'echo "{name} version 0-test"\nexit 0\n')
+
     def fake_uv(self, *, install_rc: int = 0, installed: bool = False) -> None:
         bindir = self.home / ".local" / "bin"
         self.shim("uv", f'''
@@ -86,6 +90,7 @@ exit 0
             "LANG": "C",
             "BILI2NB_LANG": "zh",  # the work-dir question is asserted in Chinese; English tests override
             "TERM": "dumb",
+            "BILI2NB_BREW_PATHS": "/nonexistent/brew",  # NEVER let a sandboxed run find the real Homebrew
         }
         e.update(env or {})
         # start_new_session: no controlling terminal, so /dev/tty can never be prompted in tests.
@@ -211,17 +216,19 @@ def test_non_interactive_without_yes_exits_3_and_changes_nothing(sbx, flags):
     assert sbx.calls() == ""
 
 
-def test_macos_without_homebrew_gives_instructions_and_continues(sbx):
+def test_macos_without_homebrew_plans_the_download_instead_of_asking_for_homebrew(sbx):
     sbx.uname("Darwin", "arm64")
-    r = sbx.run("--dry-run", "--source", str(ROOT), path_extra="")
+    r = sbx.run("--dry-run", "--source", str(ROOT))
     assert r.returncode == 0, _out(r)
-    if not any(Path(p).exists() for p in ("/opt/homebrew/bin/brew", "/usr/local/bin/brew")):
-        assert "Homebrew was not found" in r.stdout
+    assert "Homebrew not needed" in r.stdout and "ffmpeg.martin-riedl.de" in r.stdout
+    assert "install Homebrew" not in r.stdout
 
 
 # --------------------------------------------------------------------------- orchestration (shims)
-def _full_run_sandbox(sbx, *, doctor_rc=0, install_rc=0, setup_rc=0):
+def _full_run_sandbox(sbx, *, doctor_rc=0, install_rc=0, setup_rc=0, ffmpeg=True):
     sbx.uname("Linux", "x86_64")
+    if ffmpeg:  # a computer that already has ffmpeg, so a clean run really is "ready"
+        sbx.fake_ffmpeg()
     sbx.recorder("apt-get")
     sbx.recorder("sudo")
     sbx.fake_uv(install_rc=install_rc)
@@ -234,7 +241,7 @@ esac
 
 
 def test_full_run_with_yes(sbx):
-    _full_run_sandbox(sbx)
+    _full_run_sandbox(sbx, ffmpeg=False)
     r = sbx.run("--yes", "--ref", "v9.9", "--python", "3.13")
     assert r.returncode == 0, _out(r)
     calls = sbx.calls()
@@ -263,7 +270,7 @@ def test_doctor_failure_gives_exit_14(sbx):
     _full_run_sandbox(sbx, doctor_rc=1)
     r = sbx.run("--yes", "--no-system-packages")
     assert r.returncode == 14, _out(r)
-    assert "doctor' reported problems" in r.stderr
+    assert "还【没有】准备好" in r.stdout and "bili2nb doctor" in r.stdout
 
 
 def test_install_failure_gives_exit_13(sbx):
@@ -274,9 +281,9 @@ def test_install_failure_gives_exit_13(sbx):
 
 
 def test_no_system_packages_never_calls_the_package_manager(sbx):
-    _full_run_sandbox(sbx)
+    _full_run_sandbox(sbx, ffmpeg=False)
     r = sbx.run("--yes", "--no-system-packages")
-    assert r.returncode == 0, _out(r)
+    assert r.returncode == 14, _out(r)  # ffmpeg is still missing: installed, but NOT ready
     assert "apt-get" not in sbx.calls() and "sudo" not in sbx.calls()
     assert "install ffmpeg" in r.stdout  # told to do it by hand
 
@@ -292,6 +299,7 @@ def test_local_directory_source_is_passed_as_absolute_path(sbx):
 
 def test_uv_is_downloaded_over_https_with_tls12_when_missing(sbx):
     sbx.uname("Linux", "x86_64")
+    sbx.fake_ffmpeg()
     sbx.shim("apt-get", "exit 0\n")
     sbx.shim("bili2nb", "exit 0\n")
     fake_uv_dir = sbx.root / "fakeuv"
@@ -541,6 +549,150 @@ def test_explicit_work_dir_wins_over_the_offer(sbx, tmp_path):
     r, _ = _offer(sbx, tmp_path, "n\n", "--work-dir", str(tmp_path / "explicit"))
     assert "[y/N]" not in r.stdout
     assert f"bili2nb setup --work-dir {tmp_path / 'explicit'} --no-login" in sbx.calls()
+
+
+# --------------------------------------------------------------------------- macOS ffmpeg download
+FF_PIN_HOST = "https://ffmpeg.martin-riedl.de/download/macos"
+
+
+def _mac_ffmpeg_sandbox(sbx, *, arch="arm64", curl="ok", brew=None, bad_sum=False):
+    """Darwin sandbox: no ffmpeg, a fake curl serving tiny fake ffmpeg/ffprobe zips, optional fake brew."""
+    import hashlib
+    import zipfile
+
+    sbx.uname("Darwin", arch)
+    sbx.fake_uv(installed=False)
+    sbx.shim("bili2nb", f'echo "bili2nb $*" >> "{sbx.log}"\necho doctor-output\nexit 0\n')
+    sums = {}
+    for name in ("ffmpeg", "ffprobe"):
+        zpath = sbx.root / f"fake-{name}.zip"
+        with zipfile.ZipFile(zpath, "w") as z:
+            z.writestr(zipfile.ZipInfo(name), f'#!/bin/sh\necho "{name} version 0-fake"\n')
+        sums[name] = hashlib.sha256(zpath.read_bytes()).hexdigest()
+    if bad_sum:
+        sums["ffmpeg"] = "0" * 64
+    behaviour = "exit 22" if curl == "fail" else f'b=$(basename "$url"); cp "{sbx.root}/fake-$b" "$out"'
+    sbx.shim("curl", f'''echo "curl $*" >> "{sbx.log}"
+out=""; url=""
+while [ $# -gt 0 ]; do case "$1" in -o) out=$2; shift;; https://*) url=$1;; esac; shift; done
+{behaviour}
+''')
+    if brew == "fail":
+        sbx.recorder("brew", rc=1)
+    elif brew == "ok":
+        sbx.shim("brew", f'echo "brew $*" >> "{sbx.log}"\nfor n in ffmpeg ffprobe; do printf "#!/bin/sh\\necho v\\n" > "{sbx.bin}/$n"; chmod +x "{sbx.bin}/$n"; done\nexit 0\n')
+    return {"BILI2NB_TEST_FFMPEG_SHA256": sums["ffmpeg"], "BILI2NB_TEST_FFPROBE_SHA256": sums["ffprobe"]}
+
+
+def _tools(sbx) -> Path:
+    return sbx.home / ".local" / "share" / "bili2nb" / "tools"
+
+
+@pytest.mark.parametrize(("arch", "arch_dir", "build"), [("arm64", "arm64", "1789931890_9.0.2"),
+                                                          ("x86_64", "amd64", "1789931006_9.0.2")])
+def test_macos_without_homebrew_downloads_ffmpeg_into_the_private_tools_dir(sbx, arch, arch_dir, build):
+    env = _mac_ffmpeg_sandbox(sbx, arch=arch)
+    r = sbx.run("--yes", "--source", str(ROOT), env=env)
+    assert r.returncode == 0, _out(r)
+    for n in ("ffmpeg", "ffprobe"):
+        f = _tools(sbx) / n
+        assert f.is_file() and os.access(f, os.X_OK)
+        assert f"{FF_PIN_HOST}/{arch_dir}/{build}/{n}.zip" in sbx.calls()
+    assert "--proto =https --tlsv1.2" in sbx.calls()
+    assert "sudo" not in sbx.calls() and "brew" not in sbx.calls()
+    assert "ffmpeg.martin-riedl.de" in r.stdout and "9.0.2" in r.stdout and str(_tools(sbx)) in r.stdout
+    assert "MB" in r.stdout and "https_proxy" in r.stdout and "no sudo" in r.stdout
+    assert not list(_tools(sbx).parent.glob("tools.new.*")), "no half-installed staging folder"
+    assert "NOT ready" not in r.stdout and "还【没有】" not in r.stdout
+
+
+def test_macos_ffmpeg_download_is_verified_before_unpacking_mismatch_exits_16(sbx):
+    env = _mac_ffmpeg_sandbox(sbx, bad_sum=True)
+    r = sbx.run("--yes", "--source", str(ROOT), env=env)
+    assert r.returncode == 16, _out(r)
+    assert "SHA-256" in r.stderr and "NOT unpacked" in r.stderr
+    assert not _tools(sbx).exists() and not list(_tools(sbx).parent.glob("tools.new.*"))
+    assert "installed" not in sbx.calls().replace("uv tool install", "")  # uv/bili2nb never reached
+
+
+def test_macos_ffmpeg_download_failure_keeps_installing_and_ends_with_the_loud_block(sbx):
+    env = _mac_ffmpeg_sandbox(sbx, curl="fail")
+    r = sbx.run("--yes", "--source", str(ROOT), env=env)
+    assert r.returncode == 14, _out(r)
+    assert not _tools(sbx).exists()
+    assert "uv tool install" in sbx.calls()  # bili2nb itself was still installed
+    assert "could not download" in r.stderr
+    tail = r.stdout.rstrip().splitlines()
+    assert tail[-1].startswith("=====") and "还【没有】准备好" in r.stdout
+    block = r.stdout[r.stdout.index("!!  bili2nb"):]
+    assert "ffmpeg 和 ffprobe" in block and "install.command" in block and "brew install ffmpeg" in block
+    assert "Next step (you do this yourself" not in r.stdout
+
+
+def test_macos_loud_block_in_english_has_no_chinese(sbx):
+    env = _mac_ffmpeg_sandbox(sbx, curl="fail")
+    env["BILI2NB_LANG"] = "en"
+    r = sbx.run("--yes", "--source", str(ROOT), env=env)
+    assert r.returncode == 14, _out(r)
+    block = r.stdout[r.stdout.index("!!  bili2nb is NOT ready yet"):]
+    assert "Missing: ffmpeg and ffprobe" in block and "Double-click install.command again" in block
+    assert block.rstrip().splitlines()[-1].startswith("=====")
+    assert not re.search(r"[\u3000-\u9fff\uff00-\uffef]", block)
+
+
+def test_macos_brew_present_but_failing_falls_through_to_the_download(sbx):
+    env = _mac_ffmpeg_sandbox(sbx, brew="fail")
+    r = sbx.run("--yes", "--source", str(ROOT), env=env)
+    assert r.returncode == 0, _out(r)
+    assert "brew install ffmpeg" in sbx.calls() and (_tools(sbx) / "ffmpeg").is_file()
+    assert "falling back to downloading" in r.stderr
+
+
+def test_macos_brew_that_works_means_no_download(sbx):
+    env = _mac_ffmpeg_sandbox(sbx, brew="ok")
+    r = sbx.run("--yes", "--source", str(ROOT), env=env)
+    assert r.returncode == 0, _out(r)
+    assert "brew install ffmpeg" in sbx.calls() and "curl" not in sbx.calls()
+    assert not _tools(sbx).exists()
+
+
+def test_macos_dry_run_shows_the_download_and_fetches_nothing(sbx):
+    env = _mac_ffmpeg_sandbox(sbx)
+    r = sbx.run("--dry-run", "--source", str(ROOT), env=env)
+    assert r.returncode == 0, _out(r)
+    assert "ffmpeg.martin-riedl.de" in r.stdout and "9.0.2" in r.stdout and "SHA-256" in r.stdout
+    assert str(_tools(sbx)) in r.stdout and "Dry run: nothing was changed." in r.stdout
+    assert sbx.calls() == "" and not _tools(sbx).exists()
+
+
+def test_macos_no_system_packages_skips_the_download_and_says_bili2nb_is_not_ready(sbx):
+    env = _mac_ffmpeg_sandbox(sbx)
+    r = sbx.run("--yes", "--no-system-packages", "--source", str(ROOT), env=env)
+    assert r.returncode == 14, _out(r)
+    assert "curl" not in sbx.calls() and not _tools(sbx).exists()
+    assert "还【没有】准备好" in r.stdout and "WITHOUT --no-system-packages" in r.stdout
+
+
+def test_macos_existing_private_tools_are_reused_without_downloading(sbx):
+    env = _mac_ffmpeg_sandbox(sbx)
+    _tools(sbx).mkdir(parents=True)
+    for n in ("ffmpeg", "ffprobe"):
+        _write_exe(_tools(sbx) / n, "echo v\n")
+    r = sbx.run("--yes", "--source", str(ROOT), env=env)
+    assert r.returncode == 0, _out(r)
+    assert "private tools folder" in r.stdout and "curl" not in sbx.calls()
+
+
+def test_uninstall_removes_the_private_tools_dir_and_says_so(sbx):
+    sbx.uname("Darwin", "arm64")
+    sbx.fake_uv(installed=True)
+    _tools(sbx).mkdir(parents=True)
+    _write_exe(_tools(sbx) / "ffmpeg", "echo v\n")
+    r = sbx.run("--uninstall", "--dry-run")
+    assert r.returncode == 0 and str(_tools(sbx)) in r.stdout and _tools(sbx).exists()
+    r = sbx.run("--uninstall")
+    assert r.returncode == 0, _out(r)
+    assert "Removed the private tools folder" in r.stdout and not _tools(sbx).exists()
 
 
 # --------------------------------------------------------------------------- uninstall

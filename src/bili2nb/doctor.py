@@ -17,7 +17,7 @@ from pathlib import Path
 
 from bili2nb import config
 from bili2nb.i18n import t
-from bili2nb.media import audio, pdf
+from bili2nb.media import audio, pdf, tools
 from bili2nb.notebook import auth, sdk_compat
 
 MIN_PYTHON = (3, 11)
@@ -64,13 +64,17 @@ def _tool_version(exe: str) -> str:
 def _ffmpeg_checks() -> list[dict]:
     out = []
     for exe in ("ffmpeg", "ffprobe"):
-        path = shutil.which(exe)
-        if path:
-            out.append(_check(exe, "ok", _tool_version(path) or path))
+        found = tools.find_tool(exe)
+        if found:
+            path, where = found
+            shown = _tool_version(path) or path
+            where_txt = t(f"（来自 PATH：{path}）", f" (from PATH: {path})") if where == "PATH" else \
+                t(f"（来自 bili2nb 私有工具目录：{path}）", f" (from bili2nb's private tools folder: {path})")
+            out.append(_check(exe, "ok", shown + where_txt))
         else:
             out.append(_check(exe, "fail", t("未找到", "not found"),
-                              t(f"安装 ffmpeg：{audio.ffmpeg_install_hint()}（ffmpeg 已含 ffprobe）",
-                                f"Install ffmpeg: {audio.ffmpeg_install_hint()} (ffmpeg includes ffprobe)")))
+                              t(f"需要 ffmpeg（已含 ffprobe）：{audio.ffmpeg_install_hint()}",
+                                f"ffmpeg is required (it includes ffprobe): {audio.ffmpeg_install_hint()}")))
     return out
 
 

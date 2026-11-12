@@ -55,3 +55,9 @@ def _default_language_zh(monkeypatch):
 @pytest.fixture
 def lang_en(monkeypatch):
     monkeypatch.setenv("BILI2NB_LANG", "en")
+
+
+@pytest.fixture(autouse=True)
+def _isolated_tools_dir(monkeypatch, tmp_path_factory):
+    """Never pick up (or depend on) the developer's real private ffmpeg directory."""
+    monkeypatch.setenv("BILI2NB_TOOLS_DIR", str(tmp_path_factory.mktemp("no-private-tools") / "tools"))

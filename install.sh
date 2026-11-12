@@ -9,8 +9,11 @@
 # What it does (it prints this plan before touching anything; --dry-run stops there):
 #   1. detect OS + CPU architecture (unsupported combinations stop with a clear message)
 #   2. install `uv` with its official installer if it is missing   (https://astral.sh/uv)
-#   3. install ffmpeg/ffprobe (+ a CJK font on Linux) with the system package manager if missing;
-#      this may need sudo, so it asks first (or use --yes). --no-system-packages skips it.
+#   3. install ffmpeg/ffprobe (+ a CJK font on Linux) if missing. Linux: with the system package manager
+#      (may need sudo, so it asks first, or use --yes). macOS: with Homebrew if present, otherwise (or if
+#      brew fails) it downloads signed static builds (ffmpeg.martin-riedl.de, pinned version, SHA-256
+#      checked) into ~/.local/share/bili2nb/tools -- no Homebrew, no sudo, no PATH change.
+#      --no-system-packages skips all of this.
 #   4. `uv tool install` bili2nb + bili2notebooklm into an isolated environment managed by uv
 #      (uv also provides the Python; no system Python and no git needed). Re-running upgrades.
 #   5. make the commands available on PATH (`uv tool update-shell`) if needed
@@ -26,6 +29,7 @@
 #             10 unsupported platform | 11 permission (sudo) | 12 network | 13 install failed
 #             14 installed, but `bili2nb doctor` reports problems
 #             15 installed, but setting the work directory (--work-dir) failed
+#             16 the downloaded ffmpeg archive failed its SHA-256 check (nothing was installed from it)
 
 set -eu
 
@@ -54,6 +58,21 @@ CJK_FONT_PATHS="/usr/share/fonts/truetype/wqy/wqy-microhei.ttc
 /usr/share/fonts/wenquanyi/wqy-microhei/wqy-microhei.ttc
 /usr/share/fonts/truetype/wqy-microhei.ttc
 /usr/share/fonts/truetype/droid/DroidSansFallbackFull.ttf"
+
+# ---- ffmpeg download (macOS only) ------------------------------------------------------------
+# Static, Developer-ID-signed builds by Martin Riedl (https://ffmpeg.martin-riedl.de), GPLv3, native for
+# each CPU (no Rosetta), minimum macOS 12. Exact release + SHA-256 of each archive are pinned here; the
+# archive is verified BEFORE it is unpacked. When bumping: re-download, compare with the publisher's
+# .sha256 file next to each zip, update version/build/hashes/sizes together.
+FF_VERSION="9.0.2"
+FF_HOST="ffmpeg.martin-riedl.de"
+FF_BASE="https://$FF_HOST/download/macos"
+TOOLS_DIR="${BILI2NB_TOOLS_DIR:-$HOME/.local/share/bili2nb/tools}"   # same rule as src/bili2nb/media/tools.py
+# Test-only overrides of the pinned checksums (the sandboxed tests serve a tiny fake archive).
+FF_TEST_SHA_FFMPEG="${BILI2NB_TEST_FFMPEG_SHA256:-}"
+FF_TEST_SHA_FFPROBE="${BILI2NB_TEST_FFPROBE_SHA256:-}"
+FF_NEED_DL=0     # 1 = the plan says: download ffmpeg/ffprobe into $TOOLS_DIR
+FF_MISSING=0     # 1 = after this run ffmpeg/ffprobe are known to be missing (drives the final warning block)
 
 TMPDIR_B2N=""
 EXTRA_STEPS=""   # manual to-dos collected along the way, printed at the end
@@ -88,7 +107,7 @@ Usage: sh install.sh [options]
 
   -y, --yes               do not ask before running system package installs (may use sudo)
       --dry-run           print the plan and exit; change nothing
-      --no-system-packages  never install ffmpeg / fonts with the system package manager
+      --no-system-packages  never install ffmpeg / fonts (no package manager, no ffmpeg download)
       --ref REF           branch or tag to install (default: main; env BILI2NB_REF)
       --source SRC        install from a local directory/archive or an https archive URL
                           instead of GitHub (testing; env BILI2NB_SOURCE)
@@ -103,6 +122,8 @@ Usage: sh install.sh [options]
   -h, --help              show this help
 
 Environment: BILI2NB_UV_INSTALLER_URL overrides the uv installer URL (https only).
+             On macOS the ffmpeg download needs internet; if your network needs a proxy, turn it on in this
+             terminal first (curl honours https_proxy / ALL_PROXY).
 Re-running the installer upgrades an existing installation.
 EOF
 }
@@ -213,6 +234,24 @@ fetch() { # fetch URL OUTFILE   (https only, TLS >= 1.2)
   fi
 }
 
+private_tools_ok() { [ -x "$TOOLS_DIR/ffmpeg" ] && [ -x "$TOOLS_DIR/ffprobe" ]; }
+
+ff_pins() { # per-CPU pinned build: FF_BUILD, FF_SHA_FFMPEG, FF_SHA_FFPROBE, FF_MB (download size of both zips)
+  case "$ARCH" in
+    arm64)
+      FF_BUILD="1789931890_$FF_VERSION"; FF_MB=57
+      FF_SHA_FFMPEG=c8ed4c4e6978a03c485edbfe4e0a5dc2380f8a30bba5150531b31b094492d924
+      FF_SHA_FFPROBE=fcbe839537485eaee7a7a8bc5cbc0f90d53617e80943e8a5b2e31cb851197ea6 ;;
+    *)
+      FF_BUILD="1789931006_$FF_VERSION"; FF_MB=68
+      FF_SHA_FFMPEG=7c6b4125b191cbf773832dc51f424cf2b6bb7da43007d1e066f95909e47cacd4
+      FF_SHA_FFPROBE=2322438ed2f6319a691291b247d09c69dcaa3a982460d1f269a7e1af335cfdfd ;;
+  esac
+  FF_ARCH_DIR=$ARCH; [ "$ARCH" = x86_64 ] && FF_ARCH_DIR=amd64
+  [ -z "$FF_TEST_SHA_FFMPEG" ] || FF_SHA_FFMPEG=$FF_TEST_SHA_FFMPEG
+  [ -z "$FF_TEST_SHA_FFPROBE" ] || FF_SHA_FFPROBE=$FF_TEST_SHA_FFPROBE
+}
+
 find_uv() {
   if have uv; then return 0; fi
   for d in "${UV_INSTALL_DIR:-}" "${XDG_BIN_HOME:-}" "$HOME/.local/bin" "$HOME/.cargo/bin"; do
@@ -257,10 +296,20 @@ For a LAN test server only, add --insecure-source (never use it for real install
 }
 
 # ---- uninstall -------------------------------------------------------------------------------
+remove_tools_dir() {
+  [ -d "$TOOLS_DIR" ] || return 0
+  case "$TOOLS_DIR" in ""|/|"$HOME") die 13 uninstall "refusing to remove '$TOOLS_DIR'" ;; esac
+  rm -rf "$TOOLS_DIR" || die 13 uninstall "could not remove $TOOLS_DIR; delete it by hand."
+  say "Removed the private tools folder: $TOOLS_DIR (the ffmpeg this installer downloaded)."
+}
+
 do_uninstall() {
   if [ -n "$WORK_DIR$OFFER_DIR" ]; then say "(Note: the work-directory options are ignored with --uninstall.)"; fi
   say "Plan: uninstall the 'bili2nb' tool (removes the bili2nb and bili2notebooklm commands)."
   say "      Your work directory, jobs database and Google login state are NOT touched."
+  if [ -d "$TOOLS_DIR" ]; then
+    say "      Also removes bili2nb's private tools folder (the ffmpeg this installer downloaded): $TOOLS_DIR"
+  fi
   if [ "$DRY" = 1 ]; then say "Dry run: nothing was changed."; exit 0; fi
   if ! find_uv; then
     say "uv is not installed, so there is no uv-managed bili2nb to remove. Nothing to do."
@@ -270,6 +319,7 @@ do_uninstall() {
   else
     say "bili2nb is not installed as a uv tool. Nothing to do."
   fi
+  remove_tools_dir
   cat <<'EOF'
 
 Left in place on purpose (delete by hand only if you want them gone):
@@ -278,7 +328,7 @@ Left in place on purpose (delete by hand only if you want them gone):
                                        Linux: ~/.local/share/Bili2NotebookLM (or $XDG_DATA_HOME)
   - Google login state (cookies):     ~/.notebooklm     (revoke access in your Google account too)
   - uv itself:                        `rm -f ~/.local/bin/uv ~/.local/bin/uvx` and `uv cache clean`
-  - ffmpeg / fonts:                   remove with your package manager
+  - ffmpeg installed by Homebrew / fonts: remove with your package manager
   - the PATH lines `uv tool update-shell` added to your shell profile
 EOF
   exit 0
@@ -361,6 +411,7 @@ plan_and_detect() {
   else UV_NEEDED=1; UV_DESC="will download and run the official installer $UV_INSTALLER_URL"; fi
 
   if have ffmpeg && have ffprobe; then FF_DESC="found: $(command -v ffmpeg)"
+  elif [ "$OS" = macos ] && private_tools_ok; then FF_DESC="found in bili2nb's private tools folder: $TOOLS_DIR"
   else FFMPEG_NEEDED=1; fi
   if [ "$OS" = linux ]; then
     if font_present; then FONT_DESC="found"; else FONT_NEEDED=1; fi
@@ -369,8 +420,14 @@ plan_and_detect() {
   if [ "$NO_SYS" = 1 ]; then
     if [ "$FFMPEG_NEEDED" = 1 ]; then
       FF_DESC="MISSING, skipped (--no-system-packages): install ffmpeg yourself"
-      EXTRA_STEPS="$EXTRA_STEPS
-  - install ffmpeg (with ffprobe) yourself (macOS: brew install ffmpeg; Debian/Ubuntu: apt install ffmpeg)"
+      FF_MISSING=1
+      if [ "$OS" = macos ]; then
+        EXTRA_STEPS="$EXTRA_STEPS
+  - install ffmpeg: re-run this installer WITHOUT --no-system-packages (it downloads ffmpeg for you), or: brew install ffmpeg"
+      else
+        EXTRA_STEPS="$EXTRA_STEPS
+  - install ffmpeg (with ffprobe) yourself (Debian/Ubuntu: apt install ffmpeg)"
+      fi
     fi
     if [ "$FONT_NEEDED" = 1 ]; then
       FONT_DESC="MISSING, skipped (--no-system-packages)"
@@ -386,17 +443,23 @@ plan_and_detect() {
   if [ "$FFMPEG_NEEDED" = 1 ] || [ "$FONT_NEEDED" = 1 ]; then
     if [ "$OS" = macos ]; then
       BREW=""
-      for b in "$(command -v brew 2>/dev/null || true)" /opt/homebrew/bin/brew /usr/local/bin/brew; do
+      # BILI2NB_BREW_PATHS: test-only override of the fallback locations (the sandboxed tests must never reach a real brew)
+      for b in "$(command -v brew 2>/dev/null || true)" ${BILI2NB_BREW_PATHS-/opt/homebrew/bin/brew /usr/local/bin/brew}; do
         if [ -n "$b" ] && [ -x "$b" ]; then BREW=$b; break; fi
       done
+      ff_pins
+      FF_NEED_DL=1
+      FFMPEG_NEEDED=0
+      DL_DESC="download ffmpeg + ffprobe $FF_VERSION (static, signed builds by Martin Riedl, GPLv3) from https://$FF_HOST
+                 (about $FF_MB MB), SHA-256 checked, into $TOOLS_DIR
+                 (user-level; no sudo; not added to PATH). If your network needs a proxy, turn it on in this
+                 terminal first (curl honours https_proxy)."
       if [ -n "$BREW" ]; then
         SYS_CMDS="$BREW install ffmpeg"
-        FF_DESC="MISSING: will run \`$SYS_CMDS\` (no sudo needed)"
+        FF_DESC="MISSING: will first run \`$SYS_CMDS\` (no sudo needed);
+                 if that fails, will $DL_DESC"
       else
-        FFMPEG_NEEDED=0
-        FF_DESC="MISSING and Homebrew was not found: install Homebrew (https://brew.sh) then \`brew install ffmpeg\`"
-        EXTRA_STEPS="$EXTRA_STEPS
-  - install ffmpeg: install Homebrew from https://brew.sh, then run: brew install ffmpeg"
+        FF_DESC="MISSING (Homebrew not needed): will $DL_DESC"
       fi
     else
       if PM=$(pkg_manager); then
@@ -405,7 +468,7 @@ plan_and_detect() {
           [ "$FFMPEG_NEEDED" = 1 ] && FF_DESC="MISSING: will install via $PM${PRIV:+ (needs sudo)}"
           [ "$FONT_NEEDED" = 1 ] && FONT_DESC="MISSING: will try to install a CJK font via $PM"
         else
-          FFMPEG_NEEDED=0; FONT_NEEDED=0
+          FFMPEG_NEEDED=0; FONT_NEEDED=0; FF_MISSING=1
           FF_DESC="MISSING; cannot elevate (not root and no sudo available)"
           PRIV_ERR="ffmpeg/a CJK font must be installed with $PM, which needs root, and sudo is not available.
 Ask an administrator, or run this installer as root, or pass --no-system-packages to skip these
@@ -414,7 +477,7 @@ packages (then install ffmpeg + a CJK font such as wqy-microhei yourself). Nothi
   - as root install: ffmpeg (and a CJK font such as wqy-microhei) with $PM"
         fi
       else
-        FFMPEG_NEEDED=0; FONT_NEEDED=0
+        FFMPEG_NEEDED=0; FONT_NEEDED=0; FF_MISSING=1
         FF_DESC="MISSING and no supported package manager (apt/dnf/yum/pacman/zypper) was found"
         EXTRA_STEPS="$EXTRA_STEPS
   - install ffmpeg (with ffprobe) manually, e.g. a static build from https://johnvansickle.com/ffmpeg/
@@ -503,6 +566,98 @@ or --dry-run to only look at it. Nothing was changed."
 }
 
 # ---- execution -------------------------------------------------------------------------------
+# fetch_resume URL OUTFILE [resume]: the ffmpeg host sometimes drops the connection mid-file, so keep
+# resuming (curl -C -) a few times. https only, TLS >= 1.2.
+fetch_resume() {
+  fr_n=0
+  while [ "$fr_n" -lt 8 ]; do
+    if have curl; then
+      if [ "${3:-}" = resume ]; then
+        curl --proto '=https' --tlsv1.2 -fsSL --retry 2 -C - "$1" -o "$2" && return 0
+      else
+        curl --proto '=https' --tlsv1.2 -fsSL --retry 2 "$1" -o "$2" && return 0
+      fi
+    else
+      return 127
+    fi
+    fr_n=$((fr_n + 1))
+  done
+  return 1
+}
+
+sha256_of() { shasum -a 256 "$1" 2>/dev/null | cut -d' ' -f1; }
+
+# Download one archive and verify it against the pinned checksum. Returns 0 ok, 1 network failure;
+# a checksum mismatch (after one fresh retry) is a hard error (exit 16).
+ff_fetch_verified() { # ff_fetch_verified NAME EXPECTED_SHA OUTFILE
+  ffv_url="$FF_BASE/$FF_ARCH_DIR/$FF_BUILD/$1.zip"
+  say "    downloading $ffv_url"
+  rm -f "$3"
+  fetch_resume "$ffv_url" "$3" resume || return 1
+  ffv_got=$(sha256_of "$3")
+  if [ "$ffv_got" != "$2" ]; then
+    rm -f "$3"
+    fetch_resume "$ffv_url" "$3" || return 1   # one fresh try: a resumed transfer can glue a bad file
+    ffv_got=$(sha256_of "$3")
+  fi
+  if [ "$ffv_got" != "$2" ]; then
+    die 16 ffmpeg-checksum "the downloaded $1 archive does not match its pinned SHA-256 and was NOT unpacked or used.
+  expected: $2
+  got:      ${ffv_got:-(could not compute)}
+Nothing was installed from it. This can mean a damaged download (try again) or a changed/tampered file.
+Install ffmpeg another way if it keeps failing (e.g. brew install ffmpeg)."
+  fi
+  return 0
+}
+
+# macOS: download ffmpeg + ffprobe into the private tools folder. Network failure is not fatal for
+# the install (the final message says bili2nb is not ready); a checksum mismatch is (exit 16).
+install_ffmpeg_download() {
+  [ "$FF_NEED_DL" = 1 ] || return 0
+  if { have ffmpeg && have ffprobe; } || private_tools_ok; then return 0; fi   # brew (or a rerun) already did it
+  say "==> Downloading ffmpeg + ffprobe $FF_VERSION from $FF_HOST (about $FF_MB MB)"
+  TMPDIR_B2N=${TMPDIR_B2N:-$(mktemp -d)}
+  ff_stage="$TMPDIR_B2N/ffmpeg-stage"
+  mkdir -p "$ff_stage/unpack"
+  for ff_t in ffmpeg ffprobe; do
+    if [ "$ff_t" = ffmpeg ]; then ff_sha=$FF_SHA_FFMPEG; else ff_sha=$FF_SHA_FFPROBE; fi
+    if ! ff_fetch_verified "$ff_t" "$ff_sha" "$ff_stage/$ff_t.zip"; then
+      warn "could not download $ff_t from $FF_HOST (network, proxy or the site is down). Nothing was installed."
+      FF_MISSING=1
+      EXTRA_STEPS="$EXTRA_STEPS
+  - ffmpeg could not be downloaded: check your internet (turn your proxy on in this terminal if you need one), then run this installer again"
+      return 0
+    fi
+  done
+  for ff_t in ffmpeg ffprobe; do   # only now, with both archives verified, is anything unpacked
+    if ! unzip -q -o "$ff_stage/$ff_t.zip" "$ff_t" -d "$ff_stage/unpack" 2>/dev/null || [ ! -f "$ff_stage/unpack/$ff_t" ]; then
+      warn "the $ff_t archive did not contain a '$ff_t' file. Nothing was installed."
+      FF_MISSING=1
+      EXTRA_STEPS="$EXTRA_STEPS
+  - ffmpeg could not be unpacked; run this installer again, or: brew install ffmpeg"
+      return 0
+    fi
+    chmod 755 "$ff_stage/unpack/$ff_t"
+    if ! "$ff_stage/unpack/$ff_t" -version >/dev/null 2>&1; then
+      warn "the downloaded $ff_t does not run on this Mac (macOS too old? the build needs macOS 12 or newer). Nothing was installed."
+      FF_MISSING=1
+      EXTRA_STEPS="$EXTRA_STEPS
+  - the downloaded ffmpeg does not run here; try: brew install ffmpeg"
+      return 0
+    fi
+  done
+  mkdir -p "$(dirname "$TOOLS_DIR")"
+  ff_new="$TOOLS_DIR.new.$$"
+  rm -rf "$ff_new"
+  mkdir "$ff_new"
+  cp "$ff_stage/unpack/ffmpeg" "$ff_stage/unpack/ffprobe" "$ff_new/"
+  printf '%s\n' "ffmpeg $FF_VERSION (static build from $FF_HOST, installed by bili2nb install.sh)" > "$ff_new/SOURCE.txt"
+  [ ! -d "$TOOLS_DIR" ] || rm -rf "$TOOLS_DIR"
+  mv "$ff_new" "$TOOLS_DIR" || die 13 ffmpeg "could not move the verified ffmpeg into $TOOLS_DIR."
+  changed "ffmpeg + ffprobe $FF_VERSION downloaded to $TOOLS_DIR (remove: sh install.sh --uninstall)"
+  say "    installed: $TOOLS_DIR/ffmpeg and $TOOLS_DIR/ffprobe (checked with -version)"
+}
+
 install_system_packages() {
   [ -n "$SYS_CMDS" ] || return 0
   say "==> Installing system packages"
@@ -510,10 +665,9 @@ install_system_packages() {
     # shellcheck disable=SC2086
     if $SYS_CMDS; then
       changed "ffmpeg installed with Homebrew (remove: brew uninstall ffmpeg)"
+      PATH="$(dirname "$BREW"):$PATH"; export PATH
     else
-      warn "'$SYS_CMDS' failed. Install ffmpeg manually: brew install ffmpeg"
-      EXTRA_STEPS="$EXTRA_STEPS
-  - install ffmpeg: brew install ffmpeg"
+      warn "'$SYS_CMDS' failed; falling back to downloading ffmpeg directly."
     fi
     return 0
   fi
@@ -583,6 +737,30 @@ ensure_path() {
   have bili2nb || die 13 path "bili2nb was installed but is not found in $BIN_DIR."
 }
 
+# The loud last block: bili2nb is installed but cannot work yet. Bilingual (same language rule as the
+# work-directory question); it is the LAST thing printed so a double-click window ends on it.
+print_not_ready_block() {
+  say ""
+  say "=============================================================================="
+  say "$(L '!!  bili2nb 还【没有】准备好，现在还不能用。' '!!  bili2nb is NOT ready yet: it cannot work for now.')"
+  say ""
+  if [ "$FF_MISSING" = 1 ]; then
+    say "$(L '缺少：ffmpeg 和 ffprobe（用来处理音频，没有它们任何命令都会失败）。' 'Missing: ffmpeg and ffprobe (needed to prepare the audio; every command fails without them).')"
+    say "$(L '下一步：' 'Next step:')"
+    if [ "$OS" = macos ]; then
+      say "$(L '  1) 确认电脑能上网（需要代理的话，先在本终端里开好代理）；' '  1) Make sure this Mac is online (if you need a proxy, turn it on in this terminal first);')"
+      say "$(L '  2) 重新双击 install.command（或运行 sh install.sh），它会自动下载 ffmpeg，不需要 Homebrew；' '  2) Double-click install.command again (or run sh install.sh): it downloads ffmpeg for you, no Homebrew needed;')"
+      say "$(L '  3) 或者自己装：brew install ffmpeg。' '  3) Or install it yourself: brew install ffmpeg.')"
+    else
+      say "$(L '  用系统包管理器安装 ffmpeg（例如 sudo apt install ffmpeg），然后重新运行 sh install.sh。' '  Install ffmpeg with your package manager (e.g. sudo apt install ffmpeg), then run sh install.sh again.')"
+    fi
+  else
+    say "$(L '原因：安装后的自检 bili2nb doctor 报告了问题（见上面的 [FAIL] 行）。' 'Reason: the post-install check, bili2nb doctor, reported problems (see the [FAIL] lines above).')"
+    say "$(L '下一步：按 [FAIL] 行的提示修复，再运行 bili2nb doctor 确认全部通过。' 'Next step: fix what the [FAIL] lines say, then run bili2nb doctor again until it passes.')"
+  fi
+  say "=============================================================================="
+}
+
 # ---- main ------------------------------------------------------------------------------------
 detect_platform
 if [ "$UNINSTALL" = 1 ]; then do_uninstall; fi
@@ -598,6 +776,7 @@ if [ -n "$PRIV_ERR" ]; then die 11 permission "$PRIV_ERR"; fi
 confirm_plan
 
 install_system_packages
+if [ "$OS" = macos ]; then install_ffmpeg_download; fi
 install_uv
 install_tool
 ensure_path
@@ -622,11 +801,15 @@ fi
 
 say ""
 if [ "$DOCTOR_RC" = 0 ]; then say "Installed. $(uv tool list 2>/dev/null | grep '^bili2nb ' || true)"; fi
-say "Next step (you do this yourself; the installer never logs in for you):"
-if [ -n "$WORK_DIR" ] && [ "$WORKDIR_RC" = 0 ]; then
-  say "    bili2nb auth login        (Google login; the work directory is already set)"
-else
-  say "    bili2nb setup"
+NOT_READY=0
+if [ "$DOCTOR_RC" != 0 ] || [ "$FF_MISSING" = 1 ]; then NOT_READY=1; fi
+if [ "$NOT_READY" = 0 ]; then
+  say "Next step (you do this yourself; the installer never logs in for you):"
+  if [ -n "$WORK_DIR" ] && [ "$WORKDIR_RC" = 0 ]; then
+    say "    bili2nb auth login        (Google login; the work directory is already set)"
+  else
+    say "    bili2nb setup"
+  fi
 fi
 if [ "$PATH_OK" = 0 ]; then
   say ""
@@ -636,9 +819,8 @@ if [ -n "$EXTRA_STEPS" ]; then
   say ""
   say "Still to do by hand:$EXTRA_STEPS"
 fi
-if [ "$DOCTOR_RC" != 0 ]; then
-  say ""
-  warn "bili2nb is installed, but 'bili2nb doctor' reported problems (see the [FAIL] lines above)."
+if [ "$NOT_READY" = 1 ]; then
+  print_not_ready_block
   exit 14
 fi
 if [ "$WORKDIR_RC" != 0 ]; then exit 15; fi

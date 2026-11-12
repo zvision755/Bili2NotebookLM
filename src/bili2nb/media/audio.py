@@ -12,26 +12,34 @@ from pathlib import Path
 from bili2nb.config import KEEP_AUDIO, MAX_UPLOAD_BYTES
 from bili2nb.errors import Bili2nbError
 from bili2nb.i18n import t
+from bili2nb.media import tools
 
 
 def ffmpeg_install_hint() -> str:
+    """What to do when ffmpeg/ffprobe are missing, for this OS (a full sentence, no trailing period)."""
     if sys.platform == "darwin":
-        return "brew install ffmpeg"
+        return t("请重新运行安装器（双击 install.command，或运行 sh install.sh），它会自动下载 ffmpeg，无需 Homebrew；"
+                 "也可以改用 brew install ffmpeg",
+                 "re-run the installer (double-click install.command, or run sh install.sh): it downloads ffmpeg "
+                 "for you, no Homebrew needed; alternatively run brew install ffmpeg")
     if sys.platform.startswith("win"):
-        return t("winget install ffmpeg（装完请重新打开终端）", "winget install ffmpeg (then reopen the terminal)")
-    return t("用系统包管理器安装 ffmpeg（如 apt install ffmpeg）", "install ffmpeg with your package manager (e.g. apt install ffmpeg)")
+        return t("运行 winget install ffmpeg（装完请重新打开终端）", "run winget install ffmpeg (then reopen the terminal)")
+    return t("用系统包管理器安装 ffmpeg（如 apt install ffmpeg），或重新运行安装脚本 sh install.sh",
+             "install ffmpeg with your package manager (e.g. apt install ffmpeg), or re-run sh install.sh")
 
 
 def require_tools() -> None:
-    missing = [tool for tool in ("ffmpeg", "ffprobe") if shutil.which(tool) is None]
+    missing = tools.missing_tools()
     if missing:
         raise Bili2nbError(
-            "TOOL_MISSING", t(f"缺少系统工具: {', '.join(missing)}。请运行: {ffmpeg_install_hint()}",
-                          f"Missing system tool(s): {', '.join(missing)}. Run: {ffmpeg_install_hint()}")
+            "TOOL_MISSING", t(f"缺少系统工具: {', '.join(missing)}。{ffmpeg_install_hint()}",
+                          f"Missing system tool(s): {', '.join(missing)}. {ffmpeg_install_hint()}")
         )
 
 
 def _run(cmd: list[str], timeout: int) -> subprocess.CompletedProcess:
+    if cmd and cmd[0] in tools.TOOL_NAMES:
+        cmd = [tools.tool_path(cmd[0]), *cmd[1:]]  # PATH first, then bili2nb's private tools directory
     try:
         return subprocess.run(
             cmd, capture_output=True, text=True, encoding="utf-8", errors="replace",

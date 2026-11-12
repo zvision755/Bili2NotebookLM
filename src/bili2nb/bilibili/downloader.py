@@ -10,6 +10,7 @@ from bili2nb.bilibili.parser import VideoRef
 from bili2nb.config import VIDEO_MAX_HEIGHT
 from bili2nb.errors import Bili2nbError
 from bili2nb.i18n import t
+from bili2nb.media.tools import ffmpeg_location
 
 AUDIO_FORMAT = "ba[ext=m4a]/ba"
 VIDEO_FORMAT = (
@@ -47,6 +48,9 @@ def _opts(**extra):
         "noprogress": True,
         "logger": None,
     }
+    loc = ffmpeg_location()  # only set when ffmpeg is in bili2nb's private tools dir (not on PATH)
+    if loc:
+        o["ffmpeg_location"] = loc
     o.update(extra)
     return o
 
