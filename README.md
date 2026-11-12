@@ -213,6 +213,7 @@ bili2nb BV1xxxxxxxxx --part 8-27 --merge-sources
    - **检测不到 Chrome / Edge**：交互终端里会提示"请安装 Chrome 或 Edge；或明确同意后下载 Playwright Chromium（约 170 MB）"，你确认后才会下载；非交互时直接报错并给出办法，绝不静默下载。也可显式用 `--browser chromium`（下载失败时重新运行同一命令重试；需要代理先设置 `HTTPS_PROXY`）。
    - **每次登录都用全新的隔离浏览器 profile**（旧的先改名为 `browser_profile.bili2nb-old`，登录成功后才删除）：真机验证过，旧 profile 里残留的 Google 会话会让 SDK 几秒内抓取并关窗、缺 `__Secure-1PSIDTS`。登录页出现后请完成登录，并等待 NotebookLM 首页完整显示，不要手动关闭窗口。
    - **登录失败不会毁掉原有登录**：登录前备份 `storage_state.json`，登录后检查必需 Cookie（含 `__Secure-1PSIDTS`）是否齐全；不齐全、浏览器被关闭或超时（默认 5 分钟）、Ctrl-C 都视为"登录没有完成"，自动恢复原 `storage_state.json` 与旧浏览器 profile，并提示"原有登录状态保持不变"，重新运行 `bili2nb auth login` 即可。工具只会改名/删除它自己命名的目录，不会动你手动留下的其他目录。
+   - **登录窗口连不上 Google**（终端出现 `net::ERR_CONNECTION_CLOSED` 等）：瞬时的连接中断会自动重试最多 2 次；仍失败时会说明是网络问题，不是浏览器问题。请确认这台电脑能在访客窗口打开 https://accounts.google.com ；用代理/VPN 时必须对所有程序生效（系统代理或 TUN 模式），只给浏览器装的扩展不行。
    - Linux 需要图形桌面环境；无桌面的服务器请在有桌面的机器上登录一次。
    - 暂不支持读取你已有浏览器里的 Google 登录状态（`--browser-cookies`）：它会读取浏览器里的全部 Google Cookie，隐私面更大，且各平台的 Cookie 加密/权限问题较多，见 [登录方案评估](docs/LOGIN_EVALUATION.md)。
 

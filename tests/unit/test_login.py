@@ -63,16 +63,18 @@ def calls(monkeypatch, store, bp):
         _make_profile(bp, "NEW")
         _write(store, GOOD)
 
-    rec: dict = {"cmds": [], "rcs": [], "effect": good}
+    rec: dict = {"cmds": [], "rcs": [], "outs": [], "effect": good}
 
     def fake_run(cmd, **kw):
         rec["cmds"].append(list(cmd))
         if rec["effect"] and "login" in cmd:
             rec["effect"]()
         rc = rec["rcs"].pop(0) if rec["rcs"] else 0
-        return subprocess.CompletedProcess(cmd, rc)
+        out = rec["outs"].pop(0) if rec["outs"] else ""
+        return subprocess.CompletedProcess(cmd, rc, out)
 
     monkeypatch.setattr(auth, "_run", fake_run)
+    monkeypatch.setattr(auth, "_sleep", lambda s: rec.setdefault("sleeps", []).append(s))
     return rec
 
 
@@ -479,3 +481,104 @@ def test_profile_swap_output_never_contains_cookie_values(calls, store, bp, caps
         auth.run_login("chrome")
     out = capsys.readouterr()
     assert secret not in out.err + out.out + ei.value.message + (ei.value.detail or "")
+
+
+# ----------------------------------------------------------------- network failure while navigating
+def _net_out(code="ERR_CONNECTION_CLOSED", host="accounts.google.com"):
+    return (
+        f"Unexpected error: Page.goto: net::{code} at https://{host}/ServiceLogin?continue=https%3A%2F%2Fnotebook.google.com%2F\n"
+        "Call log:\n  - navigating to \"https://accounts.google.com/ServiceLogin?x=1\"\n"
+        "This may be a bug. Please report at https://github.com/teng-lin/notebooklm-py/issues\n"
+    )
+
+
+def test_detect_network_failure_code_and_host_only():
+    assert auth.detect_network_failure(_net_out()) == ("ERR_CONNECTION_CLOSED", "accounts.google.com")
+    assert auth.detect_network_failure("x net::ERR_NAME_NOT_RESOLVED y") == ("ERR_NAME_NOT_RESOLVED", None)
+    assert auth.detect_network_failure("Page.goto: net::ERR_ABORTED at https://a.b/c") is None
+    assert auth.detect_network_failure("") is None and auth.detect_network_failure(None) is None
+    for c in ("ERR_CONNECTION_REFUSED", "ERR_PROXY_CONNECTION_FAILED", "ERR_TUNNEL_CONNECTION_FAILED",
+              "ERR_SSL_PROTOCOL_ERROR", "ERR_INTERNET_DISCONNECTED", "ERR_EMPTY_RESPONSE",
+              "ERR_NETWORK_CHANGED", "ERR_TIMED_OUT", "ERR_CONNECTION_TIMED_OUT", "ERR_CONNECTION_RESET"):
+        assert auth.detect_network_failure(f"net::{c} at https://h.example/p") == (c, "h.example")
+
+
+def test_transient_failure_then_success_retries_once(calls, store, bp, capsys):
+    good = calls["effect"]
+    n = {"i": 0}
+
+    def eff():
+        n["i"] += 1
+        if n["i"] == 1:
+            _make_profile(bp, "HALF")
+        else:
+            good()
+
+    calls["effect"] = eff
+    calls["rcs"] = [2, 0]
+    calls["outs"] = [_net_out()]
+    auth.run_login("chrome")
+    assert len([c for c in calls["cmds"] if "login" in c]) == 2
+    assert calls["sleeps"] == [2]
+    assert "ERR_CONNECTION_CLOSED" in capsys.readouterr().err
+    assert missing_ok(store) and _marker(bp) == "NEW"
+
+
+def missing_ok(store):
+    return not auth.missing_cookies(store)
+
+
+def test_transient_three_times_gives_network_message_and_keeps_old_login(calls, store, bp):
+    _write(store, GOOD)
+    _make_profile(bp, "OLD")
+    before = store.read_bytes()
+    calls["effect"] = lambda: _make_profile(bp, "HALF")
+    calls["rcs"] = [2, 2, 2]
+    calls["outs"] = [_net_out()] * 3
+    with pytest.raises(Bili2nbError) as ei:
+        auth.run_login("chrome")
+    e = ei.value
+    assert e.code == "AUTH_REQUIRED" and e.extra["reason"] == "login_network_error"
+    assert len([c for c in calls["cmds"] if "login" in c]) == 3 and calls["sleeps"] == [2, 4]
+    assert "ERR_CONNECTION_CLOSED" in e.message and "accounts.google.com" in e.message
+    assert "此前保存的登录状态保持不变" in e.message and "TUN" in e.message
+    assert "安装 Chrome" not in e.message and "ServiceLogin" not in e.message and "continue=" not in e.message
+    assert store.read_bytes() == before and _marker(bp) == "OLD"
+
+
+def test_non_transient_network_code_no_retry(calls, store):
+    calls["rcs"] = [2]
+    calls["outs"] = [_net_out("ERR_CONNECTION_REFUSED", "accounts.google.com")]
+    with pytest.raises(Bili2nbError) as ei:
+        auth.run_login("chrome")
+    assert len([c for c in calls["cmds"] if "login" in c]) == 1 and not calls.get("sleeps")
+    assert ei.value.extra["net_code"] == "ERR_CONNECTION_REFUSED" and "ERR_CONNECTION_REFUSED" in ei.value.message
+
+
+@pytest.mark.parametrize("out", ["", "Login timed out\n", "Page.goto: net::ERR_ABORTED at https://accounts.google.com/x\n"])
+def test_user_caused_or_aborted_exit_no_retry_generic_message(calls, store, out):
+    calls["rcs"] = [1]
+    calls["outs"] = [out]
+    with pytest.raises(Bili2nbError) as ei:
+        auth.run_login("chrome")
+    assert len([c for c in calls["cmds"] if "login" in c]) == 1 and not calls.get("sleeps")
+    assert ei.value.extra["reason"] == "login_not_completed"
+    assert "没有保存任何登录状态" in ei.value.message and "安装 Chrome" not in ei.value.message
+
+
+def test_network_message_english_has_no_cjk_and_no_query(calls, store, lang_en):
+    calls["rcs"] = [2]
+    calls["outs"] = [_net_out("ERR_NAME_NOT_RESOLVED")]
+    with pytest.raises(Bili2nbError) as ei:
+        auth.run_login("chrome")
+    m = ei.value.message
+    assert not any("\u4e00" <= ch <= "\u9fff" for ch in m)
+    assert "ERR_NAME_NOT_RESOLVED" in m and "accounts.google.com" in m and "continue=" not in m
+    assert "install Chrome" not in m
+
+
+def test_retry_line_english(calls, store, lang_en, capsys):
+    calls["rcs"] = [2, 0]
+    calls["outs"] = [_net_out()]
+    auth.run_login("chrome")
+    assert "Retrying (2/3)" in capsys.readouterr().err

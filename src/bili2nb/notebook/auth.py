@@ -21,9 +21,12 @@ from __future__ import annotations
 
 import json
 import os
+import re
 import shutil
 import subprocess
 import sys
+import threading
+import time
 from collections.abc import Callable
 from pathlib import Path
 
@@ -56,9 +59,70 @@ def default_browser() -> str | None:
     return found[0] if found else None
 
 
+def _tee(cmd) -> subprocess.CompletedProcess:
+    """Run `cmd` with stdin on the terminal; echo its output live AND keep it (stdout+stderr merged).
+
+    The login child needs the terminal for stdin only; its output is plain lines, so piping it is safe.
+    PYTHONUNBUFFERED keeps the live output as prompt as when it inherited the terminal.
+    """
+    env = dict(os.environ, PYTHONUNBUFFERED="1")
+    proc = subprocess.Popen(cmd, stdout=subprocess.PIPE, stderr=subprocess.STDOUT, env=env)
+    chunks: list[bytes] = []
+
+    def pump() -> None:
+        assert proc.stdout is not None
+        for raw in iter(proc.stdout.readline, b""):
+            chunks.append(raw)
+            try:
+                sys.stdout.write(raw.decode("utf-8", "replace"))
+                sys.stdout.flush()
+            except (OSError, ValueError):
+                pass
+
+    th = threading.Thread(target=pump, daemon=True)
+    th.start()
+    try:
+        rc = proc.wait()
+    except BaseException:  # Ctrl-C: do not leave the login browser process behind
+        proc.kill()
+        raise
+    th.join(timeout=5)
+    return subprocess.CompletedProcess(cmd, rc, b"".join(chunks).decode("utf-8", "replace"))
+
+
 def _run(cmd, **kw) -> subprocess.CompletedProcess:
     """Single seam for subprocesses (tests replace it; nothing else here spawns processes)."""
+    if kw.pop("tee", False):
+        return _tee(cmd)
     return subprocess.run(cmd, check=False, **kw)
+
+
+_sleep = time.sleep  # injectable pause between login retries (tests replace it)
+
+# Chromium navigation errors that mean "the network path to Google failed". ERR_ABORTED is NOT one
+# (a benign redirect race). Only the transient ones are retried automatically.
+TRANSIENT_NET_CODES = frozenset({
+    "ERR_CONNECTION_CLOSED", "ERR_CONNECTION_RESET", "ERR_EMPTY_RESPONSE",
+    "ERR_NETWORK_CHANGED", "ERR_TIMED_OUT", "ERR_CONNECTION_TIMED_OUT",
+})
+NET_CODES = TRANSIENT_NET_CODES | frozenset({
+    "ERR_CONNECTION_REFUSED", "ERR_NAME_NOT_RESOLVED", "ERR_INTERNET_DISCONNECTED",
+    "ERR_PROXY_CONNECTION_FAILED", "ERR_TUNNEL_CONNECTION_FAILED", "ERR_SSL_PROTOCOL_ERROR",
+})
+LOGIN_RETRY_PAUSES = (2, 4)  # seconds before extra attempt 2 and 3
+_NET_RE = re.compile(r"net::(ERR_[A-Z0-9_]+)(?:\s+at\s+(?:[a-z][a-z0-9+.-]*://)?([^/\s?#:]+))?", re.IGNORECASE)
+
+
+def detect_network_failure(output: str | None) -> tuple[str, str | None] | None:
+    """(code, host) of the first known network navigation failure in the child's output, else None.
+
+    Only the code and the bare host are returned - never the path or query string.
+    """
+    for m in _NET_RE.finditer(output or ""):
+        code = m.group(1).upper()
+        if code in NET_CODES:
+            return code, (m.group(2).lower() if m.group(2) else None)
+    return None
 
 
 def chromium_installed() -> bool:
@@ -293,6 +357,26 @@ class ProfileSwap:
             self.moved = False
 
 
+def _network_error(guard: StorageGuard, code: str, host: str | None) -> Bili2nbError:
+    where = host or "accounts.google.com"
+    kept = (t("此前保存的登录状态保持不变。", "Your previous login is unchanged.") if guard.existed
+            else t("没有保存任何登录状态。", "Nothing was saved."))
+    return Bili2nbError(
+        "AUTH_REQUIRED",
+        t(f"浏览器已经正常打开，但连接 Google 登录主机 {where} 时网络失败了（{code}）。{kept}"
+          "请检查：这台电脑能否在全新的/访客浏览器窗口里打开 https://accounts.google.com ；"
+          "如果你用了代理或 VPN，它必须对所有程序生效（系统代理或 TUN 模式），"
+          "只给浏览器装的扩展不行——登录窗口和 bili2nb 自己都是独立联网的。"
+          "确认后重新运行 `bili2nb auth login`。",
+          f"The browser opened fine, but the connection to Google's sign-in host {where} failed ({code}). {kept} "
+          "Please check: can this computer open https://accounts.google.com in a fresh / guest browser window? "
+          "If you use a proxy or VPN, it must cover all programs (system proxy or TUN mode), not just a "
+          "browser extension - the login window and bili2nb itself each connect on their own. "
+          "Then run `bili2nb auth login` again."),
+        extra={"reason": "login_network_error", "net_code": code, "net_host": where},
+    )
+
+
 def _incomplete_error(guard: StorageGuard, detail: str) -> Bili2nbError:
     kept = (t("原有登录状态保持不变。", "Your previous login is unchanged.") if guard.existed
             else t("本次没有保存任何登录状态。", "No login was saved this time."))
@@ -304,7 +388,7 @@ def _incomplete_error(guard: StorageGuard, detail: str) -> Bili2nbError:
           f"Sign-in did not complete ({detail}). {kept} "
           "Run `bili2nb auth login` again; when the sign-in page appears, finish signing in and wait until the "
           "NotebookLM home page is fully shown, and do not close the window by hand. If the window closes by "
-          "itself, quit all Chrome / Edge windows first and retry. ") + _alternatives(),
+          "itself, quit all Chrome / Edge windows first and retry."),
         extra={"reason": "login_not_completed"},
     )
 
@@ -338,16 +422,36 @@ def run_login(browser: str | None = None, timeout_sec: int = 300) -> None:
         sys.executable, "-m", "notebooklm", "login",
         "--browser", browser, "--browser-timeout", str(timeout_sec),
     ]
+    attempts = len(LOGIN_RETRY_PAUSES) + 1
+    for n in range(1, attempts + 1):
+        try:
+            _login_attempt(cmd, timeout_sec)
+            return
+        except Bili2nbError as e:
+            code = e.extra.get("net_code")
+            if code not in TRANSIENT_NET_CODES or n == attempts:
+                raise
+            _say(t(f"到 Google 登录页的连接被中断了（{code}）。正在重试（{n + 1}/{attempts}）……",
+                   f"The connection to Google's sign-in page was cut ({code}). Retrying ({n + 1}/{attempts})..."))
+            _sleep(LOGIN_RETRY_PAUSES[n - 1])
+
+
+def _login_attempt(cmd: list[str], timeout_sec: int) -> None:
+    """One whole login attempt with its own storage snapshot and fresh profile (see run_login)."""
     guard = StorageGuard(storage_path())
     guard.snapshot()  # also recovers a storage backup left by a crashed run
     swap = ProfileSwap(browser_profile_dir())
     try:
         swap.begin(login_ok=not missing_cookies(guard.path))
-        rc = _run(cmd).returncode  # inherits the terminal (interactive)
-        if rc != 0:  # closed / launch failure / timeout
+        res = _run(cmd, tee=True)  # stdin = terminal (interactive); output shown live and captured
+        rc = res.returncode
+        if rc != 0:  # closed / launch failure / timeout / network failure
+            net = detect_network_failure(getattr(res, "stdout", None))
+            if net:
+                raise _network_error(guard, *net)
             raise _incomplete_error(
-                guard, t(f"exit {rc}：浏览器没能启动、被关闭，或在 {timeout_sec} 秒内没有完成 Google 登录",
-                      f"exit {rc}: the browser did not start, was closed, or sign-in to Google was not finished within {timeout_sec} s"))
+                guard, t(f"exit {rc}：浏览器被关闭，或在 {timeout_sec} 秒内没有完成 Google 登录，或浏览器没能启动",
+                      f"exit {rc}: the browser was closed, sign-in to Google was not finished within {timeout_sec} s, or the browser did not start"))
         missing = missing_cookies(guard.path)
         if missing:
             raise _incomplete_error(guard, t("没有拿到完整的登录 Cookie：缺少 " + "、".join(missing),
