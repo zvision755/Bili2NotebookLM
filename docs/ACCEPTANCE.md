@@ -158,7 +158,7 @@
 设计、支持矩阵与证据见 [INSTALLER.md](INSTALLER.md)。本关**不使用 CI**。**依赖解析核对 ≠ 真实安装验证**，后者只有真正跑过才能写 PASS。
 
 离线 / 本机已完成：
-1. **PASS**（`tests/unit/test_installers.py`）：整份计划需确认（无终端必须 `--yes`）、`--insecure-source` 默认关闭且只接受私有地址、失败时列出已改动项、架构识别、不支持平台提示与退出码（10）、各包管理器 `--dry-run` 计划、参数解析（2）、无 sudo（11）、无终端未给 `--yes`（3）、网络失败（12）、安装失败（13）、doctor 失败（14）、完整流程、幂等重跑、卸载；脚本含 `set -eu`、只走 https、不运行 `bili2nb setup`、内置 overrides 与 `overrides.txt` 一致。
+1. **PASS**（`tests/unit/test_installers.py`）：整份计划需确认（无终端必须 `--yes`）、`--insecure-source` 默认关闭且只接受私有地址、失败时列出已改动项、架构识别、不支持平台提示与退出码（10）、各包管理器 `--dry-run` 计划、参数解析（2）、无 sudo（11）、无终端未给 `--yes`（3）、网络失败（12）、安装失败（13）、doctor 失败（14）、完整流程、幂等重跑、卸载；脚本含 `set -eu`、只走 https、永不登录（只会运行 `bili2nb setup --work-dir … --no-login`）、内置 overrides 与 `overrides.txt` 一致。
 2. **PASS**（依赖解析核对，uv 0.13.7，2026-11-12）：macOS arm64/x86_64、Linux x86_64/aarch64、Windows x64 × Python 3.11/3.12/3.13 全部可解析为预编译 wheel；**Windows arm64 不可解析**（`opencv-python-headless` 无 `win_arm64` wheel），脚本默认拒绝并说明。
 3. **PASS**（macOS arm64，隔离沙盒，真实安装）：首次安装 + `doctor` + 命令可用、幂等重跑、`--uninstall`；uv 缺失时下载官方安装器；默认 GitHub 归档来源可用；用户真实 `uv tool list` / `~/.local/bin` / shell 配置前后一致。
 4. 未能去掉 `overrides.txt`（实测同时装上两个 OpenCV 包），脚本内置同一行并由测试保证一致。

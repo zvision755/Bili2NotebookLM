@@ -15,14 +15,17 @@
 #      (uv also provides the Python; no system Python and no git needed). Re-running upgrades.
 #   5. make the commands available on PATH (`uv tool update-shell`) if needed
 #   6. run `bili2nb doctor` and print the next step (`bili2nb setup`; you log in yourself)
+#   7. only with --work-dir DIR: run `bili2nb setup --work-dir DIR --no-login` (records the work
+#      directory, nothing else; shown in the plan, so the single confirmation covers it)
 #
 # It never logs in to Google, never reads credentials and sends no telemetry.
 # Options: --yes --dry-run --no-system-packages --ref REF --source PATH_OR_URL --python VER
-#          --uninstall --help          (see `sh install.sh --help`)
+#          --work-dir DIR --offer-work-dir DIR --uninstall --help   (see `sh install.sh --help`)
 #          --insecure-source (off by default; local LAN testing of an http:// --source only)
 # Exit codes: 0 ok | 1 declined/aborted | 2 bad usage | 3 not interactive and --yes is missing
 #             10 unsupported platform | 11 permission (sudo) | 12 network | 13 install failed
 #             14 installed, but `bili2nb doctor` reports problems
+#             15 installed, but setting the work directory (--work-dir) failed
 
 set -eu
 
@@ -36,6 +39,9 @@ DRY=0
 NO_SYS=0
 UNINSTALL=0
 INSECURE=0
+WORK_DIR=""     # --work-dir: record this folder as the bili2nb work directory after installing
+OFFER_DIR=""    # --offer-work-dir: ask (before the plan) whether to use this folder as the work directory
+TTY_DEV="${BILI2NB_TTY:-/dev/tty}"   # where questions are read from (override for tests only)
 CHANGED=""      # what this run already changed (printed if a later step fails)
 
 # Same single line as overrides.txt (a unit test keeps them identical). scenedetect hard-requires
@@ -87,6 +93,10 @@ Usage: sh install.sh [options]
       --source SRC        install from a local directory/archive or an https archive URL
                           instead of GitHub (testing; env BILI2NB_SOURCE)
       --python VER        Python version uv should use (default: 3.12; env BILI2NB_PYTHON)
+      --work-dir DIR      after installing, run `bili2nb setup --work-dir DIR --no-login`
+                          (records the work directory; never logs in). Shown in the plan.
+      --offer-work-dir DIR  used by the double-click wrappers: ask "use DIR as the work directory?"
+                          before showing the plan (needs a terminal; shows the current one if set)
       --uninstall         remove the bili2nb command (keeps your work dir and Google login)
       --insecure-source   LOCAL TESTING ONLY: allow an http:// --source on a private/LAN address.
                           Real use always goes over https; this is off by default.
@@ -106,6 +116,10 @@ while [ $# -gt 0 ]; do
     --no-system-packages) NO_SYS=1 ;;
     --uninstall) UNINSTALL=1 ;;
     --insecure-source) INSECURE=1 ;;
+    --work-dir) need_val "$1" $#; WORK_DIR=$2; shift; [ -n "$WORK_DIR" ] || die 2 arguments "--work-dir needs a non-empty path" ;;
+    --work-dir=*) WORK_DIR=${1#--work-dir=}; [ -n "$WORK_DIR" ] || die 2 arguments "--work-dir needs a non-empty path" ;;
+    --offer-work-dir) need_val "$1" $#; OFFER_DIR=$2; shift; [ -n "$OFFER_DIR" ] || die 2 arguments "--offer-work-dir needs a non-empty path" ;;
+    --offer-work-dir=*) OFFER_DIR=${1#--offer-work-dir=}; [ -n "$OFFER_DIR" ] || die 2 arguments "--offer-work-dir needs a non-empty path" ;;
     --ref) need_val "$1" $#; REF=$2; shift ;;
     --ref=*) REF=${1#--ref=} ;;
     --source) need_val "$1" $#; SOURCE=$2; shift ;;
@@ -119,6 +133,14 @@ while [ $# -gt 0 ]; do
 done
 
 case "$REF" in ''|*[!A-Za-z0-9._/-]*|*..*|/*) die 2 arguments "invalid --ref '$REF' (letters, digits . _ - / only)" ;; esac
+abs_path() { # abs_path PATH : absolute, no trailing slash (the directory need not exist yet)
+  case "$1" in /*) p=$1 ;; *) p="$PWD/$1" ;; esac
+  while [ "${#p}" -gt 1 ] && [ "${p%/}" != "$p" ]; do p=${p%/}; done
+  printf '%s' "$p"
+}
+if [ -n "$WORK_DIR" ]; then WORK_DIR=$(abs_path "$WORK_DIR"); fi
+if [ -n "$OFFER_DIR" ]; then OFFER_DIR=$(abs_path "$OFFER_DIR"); fi
+
 case "$PYVER" in ''|*[!0-9.]*) die 2 arguments "invalid --python '$PYVER' (e.g. 3.12)" ;; esac
 case "$UV_INSTALLER_URL" in https://*) : ;; *) die 2 arguments "BILI2NB_UV_INSTALLER_URL must start with https://" ;; esac
 
@@ -236,6 +258,7 @@ For a LAN test server only, add --insecure-source (never use it for real install
 
 # ---- uninstall -------------------------------------------------------------------------------
 do_uninstall() {
+  if [ -n "$WORK_DIR$OFFER_DIR" ]; then say "(Note: the work-directory options are ignored with --uninstall.)"; fi
   say "Plan: uninstall the 'bili2nb' tool (removes the bili2nb and bili2notebooklm commands)."
   say "      Your work directory, jobs database and Google login state are NOT touched."
   if [ "$DRY" = 1 ]; then say "Dry run: nothing was changed."; exit 0; fi
@@ -259,6 +282,48 @@ Left in place on purpose (delete by hand only if you want them gone):
   - the PATH lines `uv tool update-shell` added to your shell profile
 EOF
   exit 0
+}
+
+# ---- work directory (optional) ---------------------------------------------------------------
+# Same location rules as src/bili2nb/config.py: $BILI2NB_HOME, else the per-OS default directory.
+config_json_path() {
+  if [ -n "${BILI2NB_HOME:-}" ]; then printf '%s/config.json' "$BILI2NB_HOME"
+  elif [ "$OS" = macos ]; then printf '%s/Library/Application Support/Bili2NotebookLM/config.json' "$HOME"
+  else printf '%s/bili2notebook/config.json' "${XDG_DATA_HOME:-$HOME/.local/share}"; fi
+}
+
+current_work_dir() { # prints the work dir saved by an earlier `bili2nb setup`, or nothing
+  f=$(config_json_path)
+  [ -f "$f" ] || return 0
+  sed -n 's/.*"work_dir"[[:space:]]*:[[:space:]]*"\([^"]*\)".*/\1/p' "$f" | head -n 1
+}
+
+# Used by the double-click wrapper: ask whether the wrapper's own folder should be the work dir.
+offer_work_dir() {
+  [ -n "$OFFER_DIR" ] && [ -z "$WORK_DIR" ] || return 0
+  cur=$(current_work_dir)
+  if [ "$DRY" = 1 ]; then
+    OFFER_NOTE="dry run: would ask whether to use $OFFER_DIR as the work directory (not asked now)"
+    return 0
+  fi
+  if [ -n "$cur" ] && [ "$cur" = "$OFFER_DIR" ]; then
+    say "本文件夹已经是当前工作目录，无需更改。"; return 0
+  fi
+  if ! { : <"$TTY_DEV"; } 2>/dev/null; then
+    say "（没有终端可以提问：工作目录保持不变。需要时运行 bili2nb setup。）"; return 0
+  fi
+  say ""
+  if [ -n "$cur" ]; then say "当前已设置的工作目录：$cur（回答 N 会保持它不变）"; fi
+  printf '把本文件夹 %s 设为工作目录吗？[y/N] ' "$OFFER_DIR"
+  ans=""
+  read -r ans <"$TTY_DEV" || ans=""
+  case "$ans" in
+    y|Y|yes|YES) WORK_DIR=$OFFER_DIR ;;
+    *) say "不设置工作目录：安装后保持现状（没设置过就用系统默认位置）。"
+       say "想把工作目录放到别处：把【整个文件夹】（不能只拿 install.command 或 install.sh，它们需要旁边的"
+       say "安装脚本和 bili2nb-src.zip）移到想要的位置，再双击一次；或者安装后运行：bili2nb setup" ;;
+  esac
+  say ""
 }
 
 # ---- plan ------------------------------------------------------------------------------------
@@ -370,10 +435,20 @@ print_plan() {
   say "  5. PATH      : if the uv tool bin dir is not on PATH, run \`uv tool update-shell\`"
   say "                 (appends a PATH line to your shell startup file, e.g. ~/.zshenv, ~/.bashrc or ~/.profile)"
   say "  6. check     : run \`bili2nb doctor\`; you then run \`bili2nb setup\` yourself (Google login)"
+  if [ -n "$WORK_DIR" ]; then
+    say "  7. work dir  : run \`bili2nb setup --work-dir '$WORK_DIR' --no-login\` (records the folder only; no login)"
+  elif [ -n "${OFFER_NOTE:-}" ]; then
+    say "  7. work dir  : $OFFER_NOTE"
+  fi
   say ""
   say "Only user-level locations are modified (uv's tool dir, ~/.local/bin, maybe a shell startup file);"
-  say "sudo is used only for the system package step above. Your work directory, jobs database and"
-  say "Google login state are never touched."
+  if [ -n "$WORK_DIR" ]; then
+    say "sudo is used only for the system package step above. Your jobs database and Google login state"
+    say "are never touched; the work directory setting changes only in step 7."
+  else
+    say "sudo is used only for the system package step above. Your work directory, jobs database and"
+    say "Google login state are never touched."
+  fi
   if [ -n "$SYS_CMDS" ]; then
     say ""
     say "System package commands that will run (step 2/3):"
@@ -485,6 +560,7 @@ ensure_path() {
 detect_platform
 if [ "$UNINSTALL" = 1 ]; then do_uninstall; fi
 resolve_source
+offer_work_dir
 plan_and_detect
 print_plan
 if [ "$DRY" = 1 ]; then
@@ -504,10 +580,27 @@ say "==> Checking the installation: bili2nb doctor"
 DOCTOR_RC=0
 bili2nb doctor || DOCTOR_RC=$?
 
+WORKDIR_RC=0
+if [ -n "$WORK_DIR" ]; then
+  say ""
+  say "==> Setting the work directory (no login): bili2nb setup --work-dir '$WORK_DIR' --no-login"
+  bili2nb setup --work-dir "$WORK_DIR" --no-login || WORKDIR_RC=$?
+  if [ "$WORKDIR_RC" = 0 ]; then
+    say "Work directory set: $WORK_DIR"
+  else
+    warn "bili2nb IS installed, but setting the work directory failed (exit $WORKDIR_RC; see the output above)."
+    say "Try again by hand later:  bili2nb setup --work-dir '$WORK_DIR' --no-login"
+  fi
+fi
+
 say ""
 if [ "$DOCTOR_RC" = 0 ]; then say "Installed. $(uv tool list 2>/dev/null | grep '^bili2nb ' || true)"; fi
 say "Next step (you do this yourself; the installer never logs in for you):"
-say "    bili2nb setup"
+if [ -n "$WORK_DIR" ] && [ "$WORKDIR_RC" = 0 ]; then
+  say "    bili2nb auth login        (Google login; the work directory is already set)"
+else
+  say "    bili2nb setup"
+fi
 if [ "$PATH_OK" = 0 ]; then
   say ""
   say "PATH was updated in your shell profile. Open a NEW terminal window before running bili2nb."
@@ -521,5 +614,6 @@ if [ "$DOCTOR_RC" != 0 ]; then
   warn "bili2nb is installed, but 'bili2nb doctor' reported problems (see the [FAIL] lines above)."
   exit 14
 fi
+if [ "$WORKDIR_RC" != 0 ]; then exit 15; fi
 say "Uninstall later with:  sh install.sh --uninstall   (or: uv tool uninstall bili2nb)"
 exit 0

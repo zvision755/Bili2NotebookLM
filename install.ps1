@@ -17,6 +17,8 @@
        (uv also provides Python; no system Python and no git needed). Re-running upgrades.
     5. make the commands available on PATH (`uv tool update-shell`, edits your *user* PATH)
     6. run `bili2nb doctor` and print the next step (`bili2nb setup`; you log in yourself)
+    7. only with -WorkDir DIR: run `bili2nb setup --work-dir DIR --no-login` (records the work
+       directory, nothing else; shown in the plan, so the single confirmation covers it)
 
   It never logs in to Google, never reads credentials, sends no telemetry and does not change
   the machine execution policy or any system setting.
@@ -32,6 +34,8 @@
   Exit codes: 0 ok | 1 declined | 2 bad usage | 3 not interactive and -Yes is missing
               10 unsupported platform | 11 permission | 12 network | 13 install failed
               14 installed, but `bili2nb doctor` reports problems
+              15 installed, but setting the work directory (-WorkDir) failed
+  -OfferWorkDir DIR is used by install.bat: it asks "use DIR as the work directory?" before the plan.
   (When run through `iex` the code is left in $LASTEXITCODE; your terminal is never closed.)
 #>
 [CmdletBinding()]
@@ -44,7 +48,9 @@ param(
   [switch]$InsecureSource,
   [string]$Ref,
   [string]$Source,
-  [string]$Python
+  [string]$Python,
+  [string]$WorkDir,
+  [string]$OfferWorkDir
 )
 
 $ErrorActionPreference = 'Stop'
@@ -137,6 +143,34 @@ function Find-Uv {
   return $false
 }
 
+function Get-FullDir([string]$Path) {
+  # Absolute path without a trailing backslash (the directory need not exist yet).
+  $p = $Path
+  if (-not [IO.Path]::IsPathRooted($p)) { $p = Join-Path (Get-Location).ProviderPath $p }
+  $p = [IO.Path]::GetFullPath($p)
+  if ($p.Length -gt 3) { $p = $p.TrimEnd('\') }
+  return $p
+}
+
+function U([string]$Escaped) { return [regex]::Unescape($Escaped) }   # keeps this file ASCII-only
+
+function Get-CurrentWorkDir {
+  # Work dir saved by an earlier `bili2nb setup` (same location rules as src/bili2nb/config.py).
+  $base = $env:BILI2NB_HOME
+  if (-not $base) {
+    $appdata = if ($env:APPDATA) { $env:APPDATA } else { Join-Path $HOME 'AppData\Roaming' }
+    $base = Join-Path $appdata 'Bili2NotebookLM'
+  }
+  $cfg = Join-Path $base 'config.json'
+  try {
+    if (Test-Path -LiteralPath $cfg) {
+      $v = (Get-Content -LiteralPath $cfg -Raw -Encoding UTF8 | ConvertFrom-Json).work_dir
+      if ($v) { return [string]$v }
+    }
+  } catch { }
+  return ''
+}
+
 function Get-OsArch {
   if ($env:BILI2NB_FAKE_ARCH) { return $env:BILI2NB_FAKE_ARCH }   # testing hook only
   try {
@@ -157,6 +191,11 @@ function Invoke-Bili2nbInstall {
   $ref = if ($Ref) { $Ref } elseif ($env:BILI2NB_REF) { $env:BILI2NB_REF } else { 'main' }
   $source = if ($Source) { $Source } else { $env:BILI2NB_SOURCE }
   $pyVer = if ($Python) { $Python } elseif ($env:BILI2NB_PYTHON) { $env:BILI2NB_PYTHON } else { '3.12' }
+  $wd = ''
+  if ($WorkDir) { $wd = Get-FullDir $WorkDir }
+  $offerDir = ''
+  if ($OfferWorkDir) { $offerDir = Get-FullDir $OfferWorkDir }
+  $offerNote = ''
   $uvUrl = if ($env:BILI2NB_UV_INSTALLER_URL) { $env:BILI2NB_UV_INSTALLER_URL } else { 'https://astral.sh/uv/install.ps1' }
 
   if ($ref -notmatch '^[A-Za-z0-9._/-]+$' -or $ref -match '\.\.' -or $ref.StartsWith('/')) {
@@ -223,6 +262,7 @@ It is slower, and has not been verified by the project maintainer on real ARM ha
 
   # ---- uninstall -----------------------------------------------------------------------------
   if ($uninstall) {
+    if ($wd -or $offerDir) { Say '(Note: the work-directory options are ignored with -Uninstall.)' }
     Say "Plan: uninstall the 'bili2nb' tool (removes the bili2nb and bili2notebooklm commands)."
     Say '      Your work directory, jobs database and Google login state are NOT touched.'
     if ($dry) { Say 'Dry run: nothing was changed.'; return 0 }
@@ -247,6 +287,29 @@ Left in place on purpose (delete by hand only if you want them gone):
   - the PATH entry `uv tool update-shell` added to your user PATH
 '@
     return 0
+  }
+
+  # ---- work directory offer (double-click wrapper) -------------------------------------------
+  if ($offerDir -and -not $wd) {
+    $cur = Get-CurrentWorkDir
+    if ($dry) {
+      $offerNote = "dry run: would ask whether to use $offerDir as the work directory (not asked now)"
+    } elseif ($cur -and ($cur.TrimEnd('\') -ieq $offerDir.TrimEnd('\'))) {
+      Say (U '\u672c\u6587\u4ef6\u5939\u5df2\u7ecf\u662f\u5f53\u524d\u5de5\u4f5c\u76ee\u5f55\uff0c\u65e0\u9700\u66f4\u6539\u3002')
+    } elseif (-not ([Environment]::UserInteractive -and -not [Console]::IsInputRedirected)) {
+      Say (U '\uff08\u6ca1\u6709\u7ec8\u7aef\u53ef\u4ee5\u63d0\u95ee\uff1a\u5de5\u4f5c\u76ee\u5f55\u4fdd\u6301\u4e0d\u53d8\u3002\u9700\u8981\u65f6\u8fd0\u884c bili2nb setup\u3002\uff09')
+    } else {
+      Say ''
+      if ($cur) { Say ((U '\u5f53\u524d\u5df2\u8bbe\u7f6e\u7684\u5de5\u4f5c\u76ee\u5f55\uff1a{0}\uff08\u56de\u7b54 N \u4f1a\u4fdd\u6301\u5b83\u4e0d\u53d8\uff09') -f $cur) }
+      $ans = Read-Host ((U '\u628a\u672c\u6587\u4ef6\u5939 {0} \u8bbe\u4e3a\u5de5\u4f5c\u76ee\u5f55\u5417\uff1f[y/N]') -f $offerDir)
+      if ($ans -match '^(y|yes)$') { $wd = $offerDir }
+      else {
+        Say (U '\u4e0d\u8bbe\u7f6e\u5de5\u4f5c\u76ee\u5f55\uff1a\u5b89\u88c5\u540e\u4fdd\u6301\u73b0\u72b6\uff08\u6ca1\u8bbe\u7f6e\u8fc7\u5c31\u7528\u7cfb\u7edf\u9ed8\u8ba4\u4f4d\u7f6e\uff09\u3002')
+        Say (U '\u60f3\u628a\u5de5\u4f5c\u76ee\u5f55\u653e\u5230\u522b\u5904\uff1a\u628a\u3010\u6574\u4e2a\u6587\u4ef6\u5939\u3011\uff08\u4e0d\u80fd\u53ea\u62ff install.bat \u6216 install.ps1\uff0c\u5b83\u4eec\u9700\u8981\u65c1\u8fb9\u7684')
+        Say (U '\u5b89\u88c5\u811a\u672c\u548c bili2nb-src.zip\uff09\u79fb\u5230\u60f3\u8981\u7684\u4f4d\u7f6e\uff0c\u518d\u53cc\u51fb\u4e00\u6b21\uff1b\u6216\u8005\u5b89\u88c5\u540e\u8fd0\u884c\uff1abili2nb setup')
+      }
+      Say ''
+    }
   }
 
   # ---- plan ----------------------------------------------------------------------------------
@@ -278,10 +341,17 @@ Left in place on purpose (delete by hand only if you want them gone):
   Say '                 (isolated environment; gives the commands bili2nb and bili2notebooklm)'
   Say '  5. PATH      : if the uv tool bin dir is not on PATH, run `uv tool update-shell` (edits your user PATH)'
   Say '  6. check     : run `bili2nb doctor`; you then run `bili2nb setup` yourself (Google login)'
+  if ($wd) { Say "  7. work dir  : run ``bili2nb setup --work-dir '$wd' --no-login`` (records the folder only; no login)" }
+  elseif ($offerNote) { Say "  7. work dir  : $offerNote" }
   Say ''
   Say "Only user-level locations are modified (uv's tool dir, %USERPROFILE%\.local\bin, your user PATH);"
-  Say 'no administrator rights are needed by this script. Your work directory, jobs database and'
-  Say 'Google login state are never touched.'
+  if ($wd) {
+    Say 'no administrator rights are needed by this script. Your jobs database and Google login state'
+    Say 'are never touched; the work directory setting changes only in step 7.'
+  } else {
+    Say 'no administrator rights are needed by this script. Your work directory, jobs database and'
+    Say 'Google login state are never touched.'
+  }
   Say ''
   if ($dry) { Say 'Dry run: nothing was changed.'; return 0 }
 
@@ -360,10 +430,23 @@ a wheel for this platform; a wrong -Ref/-Source. Manual route: download the repo
     Say ''
     Say '==> Checking the installation: bili2nb doctor'
     $doctorRc = Invoke-Native { bili2nb doctor }
+    $workRc = 0
+    if ($wd) {
+      Say ''
+      Say "==> Setting the work directory (no login): bili2nb setup --work-dir '$wd' --no-login"
+      $workRc = Invoke-Native { bili2nb setup --work-dir $wd --no-login }
+      if ($workRc -eq 0) { Say "Work directory set: $wd" }
+      else {
+        Write-Warning "bili2nb IS installed, but setting the work directory failed (exit $workRc; see the output above)."
+        Say "Try again by hand later:  bili2nb setup --work-dir '$wd' --no-login"
+      }
+    }
+
     Say ''
     if ($doctorRc -eq 0) { Say "Installed. $((Invoke-Capture { uv tool list }) | Where-Object { $_ -match '^bili2nb ' })" }
     Say 'Next step (you do this yourself; the installer never logs in for you):'
-    Say '    bili2nb setup'
+    if ($wd -and $workRc -eq 0) { Say '    bili2nb auth login        (Google login; the work directory is already set)' }
+    else { Say '    bili2nb setup' }
     if (-not $onPath) { Say ''; Say 'Your user PATH was updated. Open a NEW terminal window before running bili2nb.' }
     if ($script:ExtraSteps.Count -gt 0) {
       Say ''; Say 'Still to do by hand:'
@@ -374,6 +457,7 @@ a wheel for this platform; a wrong -Ref/-Source. Manual route: download the repo
       Write-Warning "bili2nb is installed, but 'bili2nb doctor' reported problems (see the [FAIL] lines above)."
       return 14
     }
+    if ($workRc -ne 0) { return 15 }
     Say 'Uninstall later with:  .\install.ps1 -Uninstall   (or: uv tool uninstall bili2nb)'
     return 0
   } finally {

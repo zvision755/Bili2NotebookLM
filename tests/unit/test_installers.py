@@ -78,7 +78,8 @@ exit 0
         if installed:
             (self.root / "installed").write_text("")
 
-    def run(self, *args: str, env: dict[str, str] | None = None, path_extra: str = ""):
+    def run(self, *args: str, env: dict[str, str] | None = None, path_extra: str = "",
+            script: Path | None = None, cwd: Path | None = None):
         e = {
             "HOME": str(self.home),
             "PATH": str(self.bin) + (os.pathsep + path_extra if path_extra else ""),
@@ -88,7 +89,7 @@ exit 0
         e.update(env or {})
         # start_new_session: no controlling terminal, so /dev/tty can never be prompted in tests.
         return subprocess.run(
-            [SH, str(INSTALL_SH), *args], env=e, cwd=self.root, capture_output=True, text=True,
+            [SH, str(script or INSTALL_SH), *args], env=e, cwd=cwd or self.root, capture_output=True, text=True,
             stdin=subprocess.DEVNULL, timeout=60, start_new_session=True, check=False,
         )
 
@@ -218,12 +219,17 @@ def test_macos_without_homebrew_gives_instructions_and_continues(sbx):
 
 
 # --------------------------------------------------------------------------- orchestration (shims)
-def _full_run_sandbox(sbx, *, doctor_rc=0, install_rc=0):
+def _full_run_sandbox(sbx, *, doctor_rc=0, install_rc=0, setup_rc=0):
     sbx.uname("Linux", "x86_64")
     sbx.recorder("apt-get")
     sbx.recorder("sudo")
     sbx.fake_uv(install_rc=install_rc)
-    sbx.shim("bili2nb", f'echo "bili2nb $*" >> "{sbx.log}"\necho doctor-output\nexit {doctor_rc}\n')
+    sbx.shim("bili2nb", f'''echo "bili2nb $*" >> "{sbx.log}"
+case "$1" in
+  setup) exit {setup_rc};;
+  *) echo doctor-output; exit {doctor_rc};;
+esac
+''')
 
 
 def test_full_run_with_yes(sbx):
@@ -359,6 +365,146 @@ def test_custom_uv_installer_url_must_be_https(sbx):
     assert r.returncode == 2
 
 
+# --------------------------------------------------------------------------- --work-dir
+def test_work_dir_is_in_the_plan_and_dry_run_runs_nothing(sbx, tmp_path):
+    _full_run_sandbox(sbx)
+    wd = tmp_path / "我的 工作目录"
+    r = sbx.run("--dry-run", "--no-system-packages", "--source", str(ROOT), "--work-dir", f"{wd}/")
+    assert r.returncode == 0, _out(r)
+    assert f"7. work dir  : run `bili2nb setup --work-dir '{wd}' --no-login`" in r.stdout
+    assert "changes only in step 7" in r.stdout
+    assert sbx.calls() == "" and not wd.exists()
+
+
+def test_without_work_dir_the_plan_has_no_step_7(sbx):
+    sbx.uname("Linux", "x86_64")
+    r = sbx.run("--dry-run", "--no-system-packages", "--source", str(ROOT))
+    assert "7. work dir" not in r.stdout and "--no-login" not in r.stdout
+
+
+def test_work_dir_runs_login_free_setup_after_doctor(sbx, tmp_path):
+    _full_run_sandbox(sbx)
+    wd = tmp_path / "work dir 中文"
+    r = sbx.run("--yes", "--no-system-packages", "--work-dir", str(wd))
+    assert r.returncode == 0, _out(r)
+    lines = sbx.calls().splitlines()
+    doctor = lines.index("bili2nb doctor")
+    assert lines[doctor + 1] == f"bili2nb setup --work-dir {wd} --no-login"
+    assert "Work directory set" in r.stdout
+    assert "bili2nb auth login" in r.stdout and "\n    bili2nb setup\n" not in r.stdout
+
+
+def test_relative_work_dir_becomes_absolute(sbx):
+    _full_run_sandbox(sbx)
+    r = sbx.run("--yes", "--no-system-packages", "--work-dir", "rel/dir")
+    assert r.returncode == 0, _out(r)
+    assert f"bili2nb setup --work-dir {sbx.root}/rel/dir --no-login" in sbx.calls()
+
+
+def test_work_dir_failure_is_reported_clearly_with_exit_15(sbx, tmp_path):
+    _full_run_sandbox(sbx, setup_rc=1)
+    r = sbx.run("--yes", "--no-system-packages", "--work-dir", str(tmp_path / "w"))
+    assert r.returncode == 15, _out(r)
+    assert "bili2nb IS installed" in r.stderr and "setting the work directory failed" in r.stderr
+    assert "Try again by hand later" in r.stdout
+    assert "uv tool install" in sbx.calls() and "ERROR" not in r.stderr   # the install itself did not fail
+    assert "\n    bili2nb setup\n" in r.stdout
+
+
+def test_doctor_failure_still_wins_over_work_dir_failure(sbx, tmp_path):
+    _full_run_sandbox(sbx, doctor_rc=1, setup_rc=1)
+    r = sbx.run("--yes", "--no-system-packages", "--work-dir", str(tmp_path / "w"))
+    assert r.returncode == 14, _out(r)
+
+
+def test_work_dir_is_never_used_by_uninstall(sbx, tmp_path):
+    sbx.uname("Darwin", "arm64")
+    sbx.fake_uv(installed=True)
+    sbx.shim("bili2nb", f'echo "bili2nb $*" >> "{sbx.log}"\n')
+    r = sbx.run("--uninstall", "--work-dir", str(tmp_path / "w"))
+    assert r.returncode == 0, _out(r)
+    assert "ignored with --uninstall" in r.stdout
+    assert "bili2nb setup" not in sbx.calls()
+
+
+@pytest.mark.parametrize("opt", ["--work-dir", "--offer-work-dir"])
+def test_work_dir_options_need_a_non_empty_value(sbx, opt):
+    sbx.uname("Linux", "x86_64")
+    assert sbx.run("--dry-run", opt).returncode == 2
+    assert sbx.run("--dry-run", opt, "").returncode == 2
+    assert sbx.run("--dry-run", f"{opt}=").returncode == 2
+
+
+# --------------------------------------------------------------------------- --offer-work-dir
+def _offer(sbx, tmp_path, answer, *extra, env=None, offer=None):
+    """Run a full install that offers `offer` (default: a dir in tmp) and answers via a fake tty file."""
+    _full_run_sandbox(sbx)
+    tty = tmp_path / "tty"
+    tty.write_text(answer)
+    offer_dir = offer or (tmp_path / "这个 文件夹")
+    e = {"BILI2NB_TTY": str(tty), **(env or {})}
+    r = sbx.run("--yes", "--no-system-packages", "--offer-work-dir", str(offer_dir), *extra, env=e)
+    return r, offer_dir
+
+
+def test_offer_yes_sets_the_folder_as_work_dir(sbx, tmp_path):
+    r, d = _offer(sbx, tmp_path, "y\n")
+    assert r.returncode == 0, _out(r)
+    assert f"把本文件夹 {d} 设为工作目录吗？[y/N]" in r.stdout
+    assert f"bili2nb setup --work-dir {d} --no-login" in sbx.calls()
+    assert r.stdout.index("设为工作目录吗") < r.stdout.index("Plan:"), "asked before the plan"
+    assert f"7. work dir  : run `bili2nb setup --work-dir '{d}'" in r.stdout
+
+
+@pytest.mark.parametrize("answer", ["n\n", "\n", "no\n", ""])
+def test_offer_no_installs_without_work_dir_and_explains_how_to_move(sbx, tmp_path, answer):
+    r, _ = _offer(sbx, tmp_path, answer)
+    assert r.returncode == 0, _out(r)
+    assert "bili2nb setup --work-dir" not in sbx.calls()
+    assert "整个文件夹" in r.stdout and "bili2nb setup" in r.stdout
+    assert "install.command" in r.stdout and "bili2nb-src.zip" in r.stdout
+
+
+def test_offer_shows_the_current_work_dir_and_n_keeps_it(sbx, tmp_path):
+    home = tmp_path / "b2n-home"
+    home.mkdir()
+    (home / "config.json").write_text('{"work_dir": "/somewhere/我的 目录"}\n', encoding="utf-8")
+    r, _ = _offer(sbx, tmp_path, "n\n", env={"BILI2NB_HOME": str(home)})
+    assert "当前已设置的工作目录：/somewhere/我的 目录（回答 N 会保持它不变）" in r.stdout
+    assert "bili2nb setup --work-dir" not in sbx.calls()
+    assert (home / "config.json").read_text(encoding="utf-8").startswith('{"work_dir": "/somewhere')
+
+
+def test_offer_for_the_folder_that_is_already_the_work_dir_does_not_ask(sbx, tmp_path):
+    home = tmp_path / "b2n-home"
+    home.mkdir()
+    d = tmp_path / "already"
+    (home / "config.json").write_text(f'{{"work_dir": "{d}"}}\n', encoding="utf-8")
+    r, _ = _offer(sbx, tmp_path, "y\n", env={"BILI2NB_HOME": str(home)}, offer=d)
+    assert "已经是当前工作目录" in r.stdout and "[y/N]" not in r.stdout
+    assert "bili2nb setup --work-dir" not in sbx.calls()
+
+
+def test_offer_without_a_terminal_is_skipped_not_failed(sbx, tmp_path):
+    _full_run_sandbox(sbx)
+    r = sbx.run("--yes", "--no-system-packages", "--offer-work-dir", str(tmp_path / "d"))
+    assert r.returncode == 0, _out(r)
+    assert "没有终端可以提问" in r.stdout and "bili2nb setup --work-dir" not in sbx.calls()
+
+
+def test_offer_in_dry_run_asks_nothing_and_says_so(sbx, tmp_path):
+    sbx.uname("Linux", "x86_64")
+    r = sbx.run("--dry-run", "--no-system-packages", "--source", str(ROOT), "--offer-work-dir", str(tmp_path))
+    assert r.returncode == 0, _out(r)
+    assert "would ask whether to use" in r.stdout and "[y/N]" not in r.stdout
+
+
+def test_explicit_work_dir_wins_over_the_offer(sbx, tmp_path):
+    r, _ = _offer(sbx, tmp_path, "n\n", "--work-dir", str(tmp_path / "explicit"))
+    assert "[y/N]" not in r.stdout
+    assert f"bili2nb setup --work-dir {tmp_path / 'explicit'} --no-login" in sbx.calls()
+
+
 # --------------------------------------------------------------------------- uninstall
 def test_uninstall_dry_run_and_real(sbx):
     sbx.uname("Darwin", "arm64")
@@ -405,7 +551,8 @@ def test_help_and_ref_forms(sbx):
     sbx.uname("Linux", "x86_64")
     h = sbx.run("--help")
     assert h.returncode == 0
-    for opt in ("--yes", "--dry-run", "--no-system-packages", "--ref", "--source", "--uninstall"):
+    for opt in ("--yes", "--dry-run", "--no-system-packages", "--ref", "--source", "--uninstall",
+                "--work-dir", "--offer-work-dir"):
         assert opt in h.stdout
     r = sbx.run("--dry-run", "--no-system-packages", "--ref=feat/x-1.0")
     assert r.returncode == 0 and "archive/feat/x-1.0.tar.gz" in r.stdout
@@ -446,8 +593,10 @@ def test_install_sh_safety_properties():
     for ln in code.splitlines():
         if "http://" in ln:
             assert any(a in ln for a in allowed), f"unexpected plain-http reference: {ln}"
-    # never runs login or reads credentials
-    assert not re.search(r"^\s*bili2nb\s+(setup|auth)", code, re.MULTILINE)
+    # never runs login or reads credentials: the only bili2nb call besides doctor is the login-free setup
+    assert not re.search(r"^\s*bili2nb\s+auth", code, re.MULTILINE)
+    setups = re.findall(r"^\s*bili2nb\s+setup.*$", code, re.MULTILINE)
+    assert setups and all("--work-dir" in ln and "--no-login" in ln for ln in setups)
 
 
 def test_install_ps1_safety_properties():
@@ -458,7 +607,10 @@ def test_install_ps1_safety_properties():
     assert "Invoke-Expression" not in code and not re.search(r"\biex\b", code)
     assert "Set-ExecutionPolicy" not in code
     assert "-NoSystemPackages" in text and "-DryRun" in text and "-Uninstall" in text
-    assert not re.search(r"^\s*(&\s*)?bili2nb\s+setup", code, re.MULTILINE)
+    assert not re.search(r"^\s*(&\s*)?bili2nb\s+auth", code, re.MULTILINE)
+    setups = re.findall(r"bili2nb setup[^\n]*|\{ bili2nb setup[^\n]*", code)
+    assert all("--no-login" in ln for ln in setups if "--work-dir" in ln)
+    assert not re.search(r"\$workdir\s*=", code, re.IGNORECASE), "a local $workDir would shadow the -WorkDir parameter"
     assert "Gyan.FFmpeg" in text and "-e" in text
 
 
@@ -520,6 +672,29 @@ def test_install_ps1_insecure_source_is_off_by_default_and_restricted():
     block = text.split("elseif ($source -match '^http://')", 1)[1].split("elseif ($source -match '^(ftp|file)://')", 1)[0]
     assert "if (-not $insecure)" in block and "Test-PrivateHost" in block
     assert "Proceed with the plan above?" in text, "the whole plan must be confirmed"
+
+
+def test_install_ps1_work_dir_support():
+    text = INSTALL_PS1.read_text(encoding="utf-8")
+    assert "[string]$WorkDir" in text and "[string]$OfferWorkDir" in text
+    assert "7. work dir" in text and "--no-login" in text
+    assert "[regex]::Unescape" in text, "Chinese prompts are built from \\u escapes to keep the file ASCII"
+    assert "return 15" in text
+    # -WorkDir is ignored (with a note) for -Uninstall, and the setup call comes after doctor
+    assert text.index("bili2nb doctor }") < text.index("bili2nb setup --work-dir $wd --no-login")
+
+
+@pytest.mark.skipif(PWSH is None or sys.platform == "win32", reason="needs pwsh on a non-Windows host")
+def test_install_ps1_work_dir_in_plan_under_pwsh(tmp_path):
+    patched = tmp_path / "install-patched.ps1"
+    patched.write_text(INSTALL_PS1.read_text(encoding="utf-8").replace("-and -not $IsWindows", "-and $false"),
+                       encoding="utf-8")
+    wd = tmp_path / "a b"
+    env = {**os.environ, "BILI2NB_FAKE_ARCH": "AMD64", "POWERSHELL_TELEMETRY_OPTOUT": "1"}
+    r = subprocess.run([PWSH, "-NoProfile", "-File", str(patched), "-DryRun", "-Source", str(ROOT), "-WorkDir", str(wd)],
+                       capture_output=True, text=True, timeout=120, check=False, env=env, stdin=subprocess.DEVNULL)
+    assert r.returncode == 0, r.stdout + r.stderr
+    assert "7. work dir" in r.stdout and "--no-login" in r.stdout
 
 
 def test_install_ps1_has_5_1_compatible_syntax_only():
@@ -598,3 +773,157 @@ def test_install_ps1_logic_under_pwsh_with_platform_check_disabled(tmp_path, arc
                        capture_output=True, text=True, timeout=120, check=False, env=env, stdin=subprocess.DEVNULL)
     assert r.returncode == rc, r.stdout + r.stderr
     assert needle in r.stdout + r.stderr
+
+
+# --------------------------------------------------------------------------- scripts/make_release.sh
+MAKE_RELEASE = ROOT / "scripts" / "make_release.sh"
+
+
+def _head_text(path: str) -> str:
+    return subprocess.run(["git", "show", f"HEAD:{path}"], cwd=ROOT, capture_output=True, text=True,
+                          check=False).stdout
+
+
+needs_head = pytest.mark.skipif(not _head_has("install.ps1", "install.sh"), reason="installers not committed yet")
+needs_offer_in_head = pytest.mark.skipif(
+    "--offer-work-dir" not in _head_text("install.sh"), reason="HEAD does not have --offer-work-dir yet")
+
+
+@pytest.fixture(scope="module")
+def release_dir(tmp_path_factory):
+    out = tmp_path_factory.mktemp("rel") / "release"
+    r = subprocess.run([SH, str(MAKE_RELEASE), "--out", str(out)], capture_output=True, text=True,
+                       timeout=120, check=False, stdin=subprocess.DEVNULL)
+    assert r.returncode == 0, r.stdout + r.stderr
+    return out
+
+
+@posix_only
+def test_make_release_syntax_and_args():
+    assert subprocess.run([SH, "-n", str(MAKE_RELEASE)], capture_output=True, check=False).returncode == 0
+    assert subprocess.run([SH, str(MAKE_RELEASE), "--bogus"], capture_output=True, check=False).returncode == 2
+    assert os.access(MAKE_RELEASE, os.X_OK)
+
+
+@posix_only
+@needs_head
+def test_make_release_file_list(release_dir):
+    got = {d.name: sorted(f.name for f in d.iterdir()) for d in release_dir.iterdir()}
+    assert got == {
+        "macos": sorted(["install.sh", "install.command", "bili2nb-src.zip", "说明.txt"]),
+        "linux": sorted(["install.sh", "bili2nb-src.zip", "说明.txt"]),
+        "windows": sorted(["install.ps1", "install.bat", "bili2nb-src.zip", "说明.txt"]),
+    }
+
+
+@posix_only
+@needs_head
+def test_make_release_modes_and_installer_copies_match_head(release_dir):
+    for d in ("macos", "linux"):
+        p = release_dir / d / "install.sh"
+        assert os.access(p, os.X_OK) and p.read_text(encoding="utf-8") == _head_text("install.sh")
+    assert os.access(release_dir / "macos" / "install.command", os.X_OK)
+    assert (release_dir / "windows" / "install.ps1").read_bytes() == subprocess.run(
+        ["git", "show", "HEAD:install.ps1"], cwd=ROOT, capture_output=True, check=True).stdout
+
+
+@posix_only
+@needs_head
+def test_make_release_zip_has_prefix_and_head_content(release_dir):
+    import zipfile
+
+    zips = {(release_dir / d / "bili2nb-src.zip").read_bytes() for d in ("macos", "linux", "windows")}
+    assert len(zips) == 1
+    with zipfile.ZipFile(release_dir / "macos" / "bili2nb-src.zip") as z:
+        names = z.namelist()
+        assert "bili2nb-src/pyproject.toml" in names and "bili2nb-src/install.sh" in names
+        assert all(n.startswith("bili2nb-src/") for n in names)
+        assert not any("release/" in n for n in names)
+
+
+@posix_only
+@needs_head
+def test_make_release_windows_encodings(release_dir):
+    bat = (release_dir / "windows" / "install.bat").read_bytes()
+    assert bat.isascii() and b"\r\n" in bat and not re.search(rb"(?<!\r)\n", bat), "install.bat: ASCII + CRLF only"
+    txt = (release_dir / "windows" / "说明.txt").read_bytes()
+    assert txt.startswith(b"\xef\xbb\xbf"), "UTF-8 BOM"
+    assert b"\r\n" in txt and not re.search(rb"(?<!\r)\n", txt), "CRLF only"
+    assert "整个文件夹".encode() in txt
+    for d in ("macos", "linux"):
+        raw = (release_dir / d / "说明.txt").read_bytes()
+        assert not raw.startswith(b"\xef\xbb\xbf") and b"\r" not in raw
+        raw.decode("utf-8")
+    assert b"\r" not in (release_dir / "macos" / "install.command").read_bytes()
+
+
+@posix_only
+@needs_head
+def test_make_release_wrapper_content(release_dir):
+    cmd = (release_dir / "macos" / "install.command").read_text(encoding="utf-8")
+    assert cmd.startswith("#!/bin/sh\n")
+    assert 'cd "$(dirname "$0")"' in cmd
+    assert 'sh ./install.sh --source ./bili2nb-src.zip --offer-work-dir "$PWD" "$@"' in cmd
+    bat = (release_dir / "windows" / "install.bat").read_text()
+    assert 'cd /d "%~dp0"' in bat
+    assert '-File "%~dp0install.ps1"' in bat and '-Source "%~dp0bili2nb-src.zip"' in bat
+    assert '-OfferWorkDir "%~dp0."' in bat and "%*" in bat and "pause" in bat
+    # a trailing backslash before a closing quote would swallow the quote on the command line
+    assert '\\"' not in bat
+    for d in ("macos", "linux", "windows"):
+        text = (release_dir / d / "说明.txt").read_text(encoding="utf-8-sig")
+        assert "@REV@" not in text and re.search(r"源码版本 [0-9a-f]{7,}", text)
+        assert "@" not in text, "no e-mail addresses in hand-out texts"
+    assert "整个文件夹" in (release_dir / "macos" / "说明.txt").read_text(encoding="utf-8")
+    assert "-WorkDir" in (release_dir / "windows" / "说明.txt").read_text(encoding="utf-8-sig")
+    assert "--work-dir" in (release_dir / "linux" / "说明.txt").read_text(encoding="utf-8")
+
+
+@posix_only
+@needs_head
+def test_make_release_replaces_only_its_three_folders(tmp_path):
+    out = tmp_path / "release"
+    (out / "macos").mkdir(parents=True)
+    (out / "macos" / "stale.txt").write_text("old")
+    (out / "keep.txt").write_text("keep")
+    r = subprocess.run([SH, str(MAKE_RELEASE), "--out", str(out)], capture_output=True, text=True,
+                       timeout=120, check=False)
+    assert r.returncode == 0, r.stderr
+    assert not (out / "macos" / "stale.txt").exists() and (out / "keep.txt").read_text() == "keep"
+    assert "install.command" in r.stdout
+
+
+@posix_only
+@needs_head
+@needs_offer_in_head
+def test_generated_install_command_end_to_end_in_a_folder_with_spaces_and_chinese(sbx, release_dir, tmp_path):
+    folder = tmp_path / "下载 的 安装包"
+    shutil.copytree(release_dir / "macos", folder)
+    _full_run_sandbox(sbx)
+    sbx.uname("Darwin", "arm64")
+    tty = tmp_path / "tty"
+    tty.write_text("y\n")
+    r = sbx.run("--yes", "--no-system-packages", env={"BILI2NB_TTY": str(tty)}, script=folder / "install.command",
+                cwd=tmp_path)
+    assert r.returncode in (0, 1), _out(r)   # the wrapper's final `read` hits EOF on stdin
+    setup = next(ln for ln in sbx.calls().splitlines() if ln.startswith("bili2nb setup"))
+    got = setup.removeprefix("bili2nb setup --work-dir ").removesuffix(" --no-login")
+    assert Path(got).resolve() == folder.resolve()
+    install = next(ln for ln in sbx.calls().splitlines() if ln.startswith("uv tool install"))
+    assert "bili2nb-src.zip" in install
+
+
+@posix_only
+@needs_head
+@needs_offer_in_head
+def test_generated_install_command_n_keeps_everything_and_explains(sbx, release_dir, tmp_path):
+    folder = tmp_path / "pkg"
+    shutil.copytree(release_dir / "macos", folder)
+    _full_run_sandbox(sbx)
+    sbx.uname("Darwin", "arm64")
+    tty = tmp_path / "tty"
+    tty.write_text("n\n")
+    r = sbx.run("--yes", "--no-system-packages", env={"BILI2NB_TTY": str(tty)}, script=folder / "install.command",
+                cwd=tmp_path)
+    assert "bili2nb setup --work-dir" not in sbx.calls()
+    assert "整个文件夹" in r.stdout

@@ -29,7 +29,7 @@ Windows（PowerShell，x64；Windows ARM64 目前不支持原生安装）：
 irm https://raw.githubusercontent.com/zvision755/Bili2NotebookLM/main/install.ps1 | iex
 ```
 
-脚本会先打印"将要做什么"，自动装 uv（官方安装器）、缺失的 ffmpeg（macOS 用 Homebrew，Linux 用 apt/dnf/pacman/zypper，Windows 用 winget；需要 sudo 时会先问你），再用 uv 装出 `bili2nb` / `bili2notebooklm` 两个命令（不需要自己装 Python 或 git），最后运行 `bili2nb doctor`。它**不会**替你登录 Google：装完后你自己运行 `bili2nb setup`。
+脚本会先打印"将要做什么"，自动装 uv（官方安装器）、缺失的 ffmpeg（macOS 用 Homebrew，Linux 用 apt/dnf/pacman/zypper，Windows 用 winget；需要 sudo 时会先问你），再用 uv 装出 `bili2nb` / `bili2notebooklm` 两个命令（不需要自己装 Python 或 git），最后运行 `bili2nb doctor`。它**不会**替你登录 Google：装完后你自己运行 `bili2nb setup`。想让安装脚本顺便把某个文件夹设为工作目录，加 `--work-dir 目录`（PowerShell：`-WorkDir 目录`）；它只记录这个目录，不登录。
 
 - 想先看清楚再跑：先下载 `install.sh`（或 `install.ps1`），读完后运行；加 `--dry-run`（PowerShell：`-DryRun`）只打印计划、不做任何改动。
 - 不想被询问：加 `--yes`（`-Yes`）；不想让脚本动系统包：加 `--no-system-packages`（`-NoSystemPackages`）。通过管道传参数：`... | sh -s -- --yes`。

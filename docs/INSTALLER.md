@@ -29,6 +29,8 @@ irm https://raw.githubusercontent.com/zvision755/Bili2NotebookLM/main/install.ps
 | `--ref REF` / `-Ref REF` | 分支或标签，默认 `main`（发布后可改成标签） |
 | `--source SRC` / `-Source SRC` | 本地目录/压缩包或 https 归档 URL（测试用，指向本地检出） |
 | `--python VER` / `-Python VER` | uv 使用的 Python 版本，默认 3.12 |
+| `--work-dir DIR` / `-WorkDir DIR` | 装完并通过 `doctor` 后运行 `bili2nb setup --work-dir DIR --no-login`，只记录工作目录，**不登录**；写进计划，所以那一次确认已经覆盖它；`--uninstall` 时忽略。不加则行为不变 |
+| `--offer-work-dir DIR` / `-OfferWorkDir DIR` | 双击包装脚本用：在打印计划**之前**问"把本文件夹 DIR 设为工作目录吗？[y/N]"（见「双击安装包」）。需要终端，没有终端就跳过；`--dry-run` 只提示"会问"；同时给了 `--work-dir` 则以后者为准 |
 | `--uninstall` / `-Uninstall` | 卸载 `bili2nb`（不删工作目录、任务库、Google 登录状态） |
 | `-AllowX64Emulation`（仅 Windows） | 在 Windows 11 ARM64 上改用 x64 Python（实验性，见下） |
 | `--insecure-source` / `-InsecureSource` | **仅限本地测试，默认关闭**：允许 `--source` 是私有/局域网地址上的 `http://` URL（见「本地测试包」） |
@@ -44,7 +46,9 @@ irm https://raw.githubusercontent.com/zvision755/Bili2NotebookLM/main/install.ps
 3. 缺 `ffmpeg`/`ffprobe` 就用系统包管理器装：macOS `brew install ffmpeg`（没有 Homebrew 只给说明，不替你装 Homebrew）；Linux 用 `apt-get`（`ffmpeg` + `fonts-wqy-microhei`）/ `dnf`（`ffmpeg-free` + `wqy-microhei-fonts`）/ `pacman`（`ffmpeg` + `wqy-microhei`）/ `zypper`（`ffmpeg` + `wqy-microhei-fonts`）；其他发行版或没有 sudo/root 时给出手动步骤；Windows `winget install --id Gyan.FFmpeg -e`。执行前**先打印整份计划并要求确认**（`--yes` 跳过）；没有终端又没给 `--yes` 就直接退出（退出码 3），什么都不改。除 ffmpeg 的系统包安装外不需要 sudo/管理员，改动只发生在用户级目录；ffmpeg 已存在就跳过。失败时会列出"这次已经改了什么"和回滚办法。
 4. `uv tool install --force --refresh --python 3.12 --overrides <临时文件> <来源>`：隔离环境，Python 由 uv 提供，**不需要系统 Python 和 git**。
 5. 若 `uv tool dir --bin` 不在 PATH，运行 `uv tool update-shell`（追加一行 PATH 到 shell 启动文件，如 `~/.zshenv`、`~/.bashrc`、`~/.profile`；Windows 改用户 PATH），并提示重新打开终端。
-6. 运行 `bili2nb doctor`，提示下一步 `bili2nb setup`。**脚本不会自动运行 `setup`，也不读取、打印任何 Google 凭证。**
+6. 运行 `bili2nb doctor`，提示下一步 `bili2nb setup`。
+7. 仅当给了 `--work-dir` / `-WorkDir`（或在 `--offer-work-dir` 里回答了 y）：运行 `bili2nb setup --work-dir <目录> --no-login`。这是脚本唯一会运行的 `setup` 形式，且只写入工作目录配置；它在计划里单独列为第 7 步。该步失败时脚本明确提示"bili2nb 已装好，只是工作目录没设成"并给出手动命令，以退出码 15 结束（`doctor` 失败的 14 优先），不把安装说成失败。
+**脚本永远不登录 Google，也不读取、打印任何 Google 凭证**（登录要你自己运行 `bili2nb setup` 或 `bili2nb auth login`；设过工作目录后提示的是后者）。
 
 执行前一律先打印"将要做什么"清单。
 
@@ -61,6 +65,7 @@ irm https://raw.githubusercontent.com/zvision755/Bili2NotebookLM/main/install.ps
 | 12 | 网络失败（下载 uv 安装器） |
 | 13 | 安装失败（uv、`uv tool install`、PATH 等） |
 | 14 | 已安装，但 `bili2nb doctor` 报告了必须修复的问题（如 ffmpeg 缺失） |
+| 15 | 已安装，但 `--work-dir` / `-WorkDir` 那一步（`bili2nb setup ... --no-login`）失败 |
 
 ### 来源方式：归档 URL，而不是 `git+https`
 
@@ -98,7 +103,7 @@ Linux 补充说明：
 - 脚本全文可读；`set -eu`（sh）/ `$ErrorActionPreference='Stop'`（PowerShell）。
 - 所有下载强制 https：`curl --proto '=https' --tlsv1.2`（无 curl 时 `wget --https-only --secure-protocol=TLSv1_2`）；PowerShell 强制 TLS 1.2。`--source`/uv 安装器 URL 不接受 `http://`。
 - **唯一执行的远程脚本是 uv 官方安装器**（`astral.sh`，Astral 是 uv 的作者，也是本脚本信任的唯一第三方）；先下载到临时文件再执行，而不是 `curl | sh` 管道。不从项目仓库下载并执行其他脚本。想完全自控，请先自己装好 uv，脚本会直接使用已有的。
-- 不收集遥测；不读取、打印 Google 凭证；不运行 `bili2nb setup`（登录由你自己完成）。
+- 不收集遥测；不读取、打印 Google 凭证；**永不登录**（登录由你自己完成）。唯一会运行的 `setup` 形式是你要求的 `bili2nb setup --work-dir <目录> --no-login`（只记录工作目录）。询问工作目录时只读取 `config.json`（里面只有一个路径，与 `src/bili2nb/config.py` 同一位置规则），不读 `~/.notebooklm`。
 - 只改动：uv 安装目录（`~/.local/bin`）、uv 的工具目录、可能一行 PATH 配置，以及（经确认的）系统包。Windows 不改执行策略、不改系统设置。
 - 开头打印完整计划；`--dry-run` 不写任何文件。
 
@@ -134,6 +139,20 @@ sh install.sh --uninstall        # 或：uv tool uninstall bili2nb
 - macOS 没有 Homebrew 时脚本不会代装 Homebrew。
 - Windows 上 `winget` 装完 ffmpeg 后 PATH 可能需要新终端才生效；脚本会刷新当前会话的 PATH，但这条路径未经真实验证。
 - 安装脚本只验证到 `bili2nb doctor`；真实登录与导入不在其范围内（仍是 macOS 已真实验证，Windows/Linux 未验证）。
+
+## 双击安装包（`scripts/make_release.sh`）
+
+给不想开终端的人：`sh scripts/make_release.sh` 从**已提交的 HEAD**（`git archive`，前缀 `bili2nb-src/`，不含未提交改动）重建 `release/{macos,linux,windows}`，`release/` 已被 git 排除，不推送。每个文件夹里是同一份 `bili2nb-src.zip` + 安装脚本 + `说明.txt`：macOS 另有 `install.command`（可执行位），Windows 另有 `install.bat`（CRLF）；Windows 的 `说明.txt` 是 UTF-8 带 BOM + CRLF，其余为 LF。`--out DIR` 可改输出位置（只替换其下这三个子目录）。
+
+**工作目录询问**：用户在新机器上从来不会选工作目录，最后落在隐藏的默认位置。所以包装脚本只做转发——`install.command` 运行 `sh ./install.sh --source ./bili2nb-src.zip --offer-work-dir "$PWD"`，`install.bat` 运行 `install.ps1 ... -OfferWorkDir "%~dp0."`——由安装脚本自己在打印计划**之前**问：
+
+> 把本文件夹 `<路径>` 设为工作目录吗？[y/N]
+
+- 已经配置过工作目录：先显示当前的并说明回答 N 保持不变；本文件夹已经就是当前工作目录则不再问。
+- **y** → 等同 `--work-dir <本文件夹>`（写进计划第 7 步，装完后运行 `bili2nb setup --work-dir ... --no-login`）。
+- **N / 直接回车** → 不带它安装，并提示：可以把**整个文件夹**（不能只拿包装脚本，它需要旁边的安装脚本和 `bili2nb-src.zip`）移到想要的位置再双击一次，或装完后运行 `bili2nb setup`。
+
+选择由安装脚本而不是包装脚本来问，原因：① 此时 bili2nb 还没装，没法用它查询配置，而 `config.json` 位置固定，脚本直接读一个路径即可（macOS/Linux 用 `sed`，Windows 用 `ConvertFrom-Json`，后者能正确处理中文路径）；② `.bat` 里处理 JSON、中文和引号很脆弱，包装脚本因此保持单行转发；③ 问答、计划和确认在同一处，`--dry-run` 与单元测试都能覆盖。`%~dp0.`（而不是 `%~dp0`）是为了避免结尾反斜杠吃掉右引号；路径含空格、中文都已测试（macOS 用沙盒垫片做端到端；Windows 部分**未在真实机器验证**）。
 
 ## 本地测试包（不依赖 GitHub，仅限本地测试）
 
