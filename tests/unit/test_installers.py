@@ -808,7 +808,7 @@ def test_make_release_syntax_and_args():
 @posix_only
 @needs_head
 def test_make_release_file_list(release_dir):
-    got = {d.name: sorted(f.name for f in d.iterdir()) for d in release_dir.iterdir()}
+    got = {d.name: sorted(f.name for f in d.iterdir()) for d in release_dir.iterdir() if d.is_dir()}
     assert got == {
         "macos": sorted(["install.sh", "install.command", "bili2nb-src.zip", "说明.txt"]),
         "linux": sorted(["install.sh", "bili2nb-src.zip", "说明.txt"]),
@@ -839,6 +839,25 @@ def test_make_release_zip_has_prefix_and_head_content(release_dir):
         assert "bili2nb-src/pyproject.toml" in names and "bili2nb-src/install.sh" in names
         assert all(n.startswith("bili2nb-src/") for n in names)
         assert not any("release/" in n for n in names)
+
+
+@posix_only
+@needs_head
+def test_make_release_platform_zips(release_dir):
+    import zipfile
+
+    assert sorted(f.name for f in release_dir.iterdir() if f.is_file()) == [
+        "Bili2NotebookLM-linux.zip", "Bili2NotebookLM-macos.zip", "Bili2NotebookLM-windows.zip"]
+    for plat in ("macos", "linux", "windows"):
+        top = f"Bili2NotebookLM-{plat}"
+        with zipfile.ZipFile(release_dir / f"{top}.zip") as z:
+            assert sorted(z.namelist()) == sorted(f"{top}/{f.name}" for f in (release_dir / plat).iterdir())
+            for info in z.infolist():
+                assert z.read(info) == (release_dir / plat / info.filename.split("/", 1)[1]).read_bytes()
+                if not info.filename.isascii():
+                    assert info.flag_bits & 0x800, "non-ASCII names must carry the UTF-8 flag"
+            if plat == "macos":
+                assert (z.getinfo(f"{top}/install.command").external_attr >> 16) & 0o111
 
 
 @posix_only

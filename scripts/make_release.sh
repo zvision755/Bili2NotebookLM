@@ -10,7 +10,10 @@
 #   windows/  install.ps1 install.bat      bili2nb-src.zip  说明.txt   (.bat CRLF; txt UTF-8 BOM + CRLF)
 # The wrappers ask once whether to make their own folder the work directory (install.sh /
 # install.ps1 do the asking via --offer-work-dir / -OfferWorkDir, see docs/INSTALLER.md).
-# Only <DIR>/macos, <DIR>/linux and <DIR>/windows are replaced; nothing else is touched or pushed.
+# It also packs each folder as <DIR>/Bili2NotebookLM-<platform>.zip (top-level folder of the same
+# name; UTF-8 file names, executable bits kept), the form a real release would be downloaded in.
+# Only <DIR>/macos, <DIR>/linux, <DIR>/windows and those three zips are replaced; nothing else is
+# touched or pushed. Needs git and python3.
 set -eu
 
 HERE=$(cd "$(dirname "$0")" && pwd)
@@ -29,6 +32,7 @@ done
 case "$OUT" in /*) : ;; *) OUT="$PWD/$OUT" ;; esac
 
 command -v git >/dev/null 2>&1 || { echo "git is required" >&2; exit 1; }
+command -v python3 >/dev/null 2>&1 || { echo "python3 is required (to write the zip packages)" >&2; exit 1; }
 cd "$ROOT"
 git cat-file -e HEAD:install.sh 2>/dev/null && git cat-file -e HEAD:install.ps1 2>/dev/null \
   || { echo "install.sh / install.ps1 are not committed to HEAD" >&2; exit 1; }
@@ -134,5 +138,21 @@ Bili2NotebookLM 一键安装（Windows 10/11 x64；ARM64 暂不支持）  源码
 EOF
 } > "$OUT/windows/说明.txt"
 
+# ---- one zip per platform ---------------------------------------------------------------------
+# python's zipfile (not `zip`): it flags non-ASCII names as UTF-8, so 说明.txt is not garbled by
+# Windows Explorer, and it keeps the executable bits macOS needs for install.command.
+python3 - "$OUT" <<'PYEOF'
+import os, sys, zipfile
+out = sys.argv[1]
+for plat in ("macos", "linux", "windows"):
+    top = f"Bili2NotebookLM-{plat}"
+    dst = os.path.join(out, top + ".zip")
+    if os.path.exists(dst):
+        os.remove(dst)
+    with zipfile.ZipFile(dst, "w", zipfile.ZIP_DEFLATED) as z:
+        for name in sorted(os.listdir(os.path.join(out, plat))):
+            z.write(os.path.join(out, plat, name), f"{top}/{name}")
+PYEOF
+
 echo "release rebuilt from HEAD $REV in $OUT:"
-(cd "$OUT" && find macos linux windows -type f | LC_ALL=C sort | sed 's/^/  /')
+(cd "$OUT" && { find macos linux windows -type f; ls Bili2NotebookLM-*.zip; } | LC_ALL=C sort | sed 's/^/  /')
