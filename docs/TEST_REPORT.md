@@ -586,3 +586,24 @@ SceneDetect 失败 → 回退定时取帧并写 warning（单元测试覆盖）�
 | 真实检查 3 | 同一视频、同一输出目录，换成默认限额重跑（`--part 8-10`，不带 `--source-limit`） | 缓存命中不重新下载；文件夹里 4 个旧文件被换成 6 个按 P 的文件，旧合并文件已删除；输出文件夹已在检查后删除 |
 
 未验证：**没有把文件真正拖进 NotebookLM**，所以"这些文件名、大小和数量在 NotebookLM 里是否都被接受、合并后的音频/PDF 在 NotebookLM 里的效果"都没有验证；没有碰 Google 账号、没有读 `~/.notebooklm`。没有在 Windows / Linux 上运行（文件名安全性只用单元测试检查）；OSC 8 超链接只测了字符串，没有在真实终端里点击验证；`--source-limit` 高于账号真实额度时 NotebookLM 会拒绝多出来的文件，这一点取决于用户填的数字。已知取舍：文件夹里的文件与缓存是硬链接，用其他程序**原地改写**文件内容会同时改掉缓存里的那份（删除、重命名、移动不受影响）。
+
+## `bili2nb --version` 与构建标记：看清装的到底是哪一版（2026-11-13）
+
+背景：`pyproject.toml` 的版本一直是 `0.1.0`，用户在 Windows 上没法分辨装的是旧包还是新包。新增 `bili2nb --version`（短写 `-V`，`bili2notebooklm` 同样）和 `doctor` 里的一行（文本与 `--json` 都有，条目名 `bili2nb`，JSON 里多一个 `build` 对象），格式 `bili2nb 0.1.0 (e52238f, 2026-11-13)`；构建有未提交改动时提交号后加 `-dirty`；查不到时 `bili2nb 0.1.0 (未知构建)` / `(unknown build)`。版本号本身**没有**改。
+
+**实现与取值顺序**（代码在 `src/bili2nb/buildinfo.py`）：版本号来自 `importlib.metadata`（`bili2nb.__version__` 也改为读它，不再有第二个写死的数字）。构建信息依次取：① 包内的 `_build_info.json`（`scripts/make_release.sh` 打包时写入，内容 `{"commit","date","dirty"}`）；② 没有标记且这个文件正好位于 bili2nb 的 git 源码目录里时，问 git（`rev-parse --short HEAD`、`show -s --format=%cs`、`status --porcelain`，各 3 秒超时，git 不存在或失败只当作没有）；③ 都没有就是未知构建。第 ② 步要求 git 顶层目录下的 `src/bili2nb/buildinfo.py` 就是当前这个文件，所以装在别人仓库里的虚拟环境不会误报那个仓库的提交。标记**只写进 zip 里的那份拷贝**，工作区里没有这个文件（`.gitignore` 忽略 `/src/bili2nb/_build_info.json`），重新打包后 `git status` 为干净；`pyproject.toml` 的 wheel `artifacts` 让它进入 wheel（见下，没有这一行时 wheel 里是 0 份）。`doctor` 里这一行永远是 `[ OK ]`，未知构建不算警告（直接从 GitHub 归档装的默认路径就没有标记）。
+
+已验证（macOS arm64，本机；提交 `e52238f` 的代码）：
+
+| 项目 | 做法 | 结果 |
+|---|---|---|
+| 单元测试 | 新增 `tests/unit/test_version.py`（25 个，离线）：输出格式与退出码、`--version`/`-V` 不走 `import` 也不创建任何文件、无 ffmpeg 也能用、标记/git/都没有三条分支（猴子补丁，另有一个在本检出里真问 git 的用例）、坏标记被忽略、别人仓库的 git 不采用、版本号来自元数据且等于 `pyproject.toml`、裸链接与 `--json --keep-files BV…` 仍走 import、子命令不受影响、`doctor` 文本与 JSON 都有这一行、中文与英文 | 通过 |
+| 全量 | `uv run pytest -q`；`uv run ruff check .` | `923 passed, 13 skipped`；`All checks passed!`（之前是 895 通过） |
+| 打包 | `sh scripts/make_release.sh --out <临时目录>` 之后用 Python `zipfile` 读三个平台包里的 `bili2nb-src.zip` | 三个包（macos / linux / windows）里都有 `bili2nb-src/src/bili2nb/_build_info.json`，内容均为 `{"commit": "e52238f", "date": "2026-11-13", "dirty": false}`；打完 `git status --short` 为空；三个 `README.txt` 的提示行也写着 `e52238f` |
+| 进 wheel | 解开 macos 包里的 `bili2nb-src.zip`，`uv build --wheel` | wheel 里有 `bili2nb/_build_info.json` 和 `bili2nb/buildinfo.py`；把 `artifacts` 那一行删掉再构建：`_build_info.json` 为 0 份（.gitignore 会把它挡在 wheel 外），所以这一行是必须的 |
+| 临时安装 | `UV_TOOL_DIR`、`UV_TOOL_BIN_DIR`、`HOME` 都指向临时目录；`uv tool install --offline --force --python 3.12 --overrides overrides.txt <macos 包里的 bili2nb-src.zip>`（与安装器同样的方式）；PATH 里没有 ffmpeg；从非检出目录运行 | `bili2nb --version`、`bili2notebooklm --version`、`bili2nb -V` 均输出 `bili2nb 0.1.0 (e52238f, 2026-11-13)`，退出码 0，临时 HOME 里没有新增任何文件；`BILI2NB_LANG=en bili2nb doctor --json` 里 `{'name': 'bili2nb', 'status': 'ok', 'detail': 'bili2nb 0.1.0 (e52238f, 2026-11-13)', …, 'build': {…, 'source': 'stamp'}}`；中文 `doctor` 第二行 `[ OK ] bili2nb            bili2nb 0.1.0 (e52238f, 2026-11-13)`；临时把已安装包里的 `_build_info.json` 挪走：`bili2nb 0.1.0 (未知构建)` / `bili2nb 0.1.0 (unknown build)`，放回后恢复；测完删除临时目录 |
+| 检出 | 在仓库里运行（`.venv` 可编辑安装，无标记） | `bili2nb --version` → `bili2nb 0.1.0 (0122d74-dirty, 2026-11-12)`（当时代码未提交所以带 `-dirty`，走的是 git 分支） |
+
+说明：`make_release.sh` 的 `dirty` 只表示"打包时工作区里已跟踪的文件有未提交改动"；zip 内容永远是 HEAD（`git archive`），那些改动并不在包里——这样标记能提醒"这次是在不干净的工作区里打的包"，但不代表包里混进了未提交内容。本记录写在提交 `e52238f` 之后；`release/` 在最后一个提交之后用同一个脚本重新生成，所以其中标记的提交号是最后那个提交，不是 `e52238f`。
+
+**未验证**：没有在真实的 Windows 或 Linux 上安装或运行 `--version`（Windows 上 `uv` 对 zip 源码包的处理、`CREATE_NO_WINDOW` 标志下 git 回退都只靠代码阅读和 macOS 的等价路径）；没有用 PowerShell 的 `install.ps1` 装过这个包；没有对着发布包 zip 在真实用户机器上做"解压 → 双击安装 → `bili2nb --version`"整条流程（只用 `uv tool install` 装了同一份 zip 到临时目录）；没有联网、没有访问 Google / NotebookLM。
