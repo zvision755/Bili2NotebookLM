@@ -19,6 +19,7 @@ sh install.sh --source "$PWD" 2>&1 | tee install-test.log
 # 3. 检查（若脚本说 PATH 已更新，先开新终端）
 command -v bili2nb bili2notebooklm
 bili2nb --help | head -5
+bili2nb --version
 bili2nb doctor
 uv tool list
 
@@ -42,7 +43,7 @@ sh install.sh --uninstall
 
 - 第 1 步：`platform : macOS ... (macos arm64)`、计划 1/2/4/5/6 项、`Only user-level locations are modified`、`Dry run: nothing was changed.`，退出码 0。
 - 第 2 步：问 `Proceed with the plan above? [y/N]`；你已有 uv 和 ffmpeg，所以只会做 `uv tool install`，若 uv 的 bin 目录不在 PATH 才会运行 `uv tool update-shell`；最后 `bili2nb doctor` 全 `[ OK ]`（仅 `google-login` 为 WARN；`login-browser` 应为 OK 并显示"检测到系统浏览器：chrome"——安装脚本**不会**下载任何浏览器内核），打印 `Next step ... bili2nb setup`。**不会**自动登录 Google。
-- 第 3 步：两个命令都能运行。
+- 第 3 步：两个命令都能运行；`bili2nb --version` 打印一行 `bili2nb 0.1.0 (<提交号>, <日期>)`（用发布包安装时是打包时的提交；用 `--source "$PWD"` 装本地检出时没有构建标记，会显示 `unknown build` / `未知构建`），`doctor` 的第二行是同一条信息。
 - 第 5 步：同样成功，`uv tool list` 里仍只有一个 `bili2nb`。
 - 第 6 步：命令被移除；你的工作目录（`~/Library/Application Support/Bili2NotebookLM`）、`~/.notebooklm` 登录状态、uv、ffmpeg 都**保留**。
 

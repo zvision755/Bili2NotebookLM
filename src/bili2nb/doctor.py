@@ -61,6 +61,16 @@ def _tool_version(exe: str) -> str:
         return ""
 
 
+def _build_check() -> dict:
+    """The same one-line build identity as `bili2nb --version` (offline, read-only)."""
+    from bili2nb import buildinfo
+
+    info = buildinfo.describe()
+    # Never a warning: an unknown build (e.g. installed straight from a GitHub archive) is normal.
+    return _check("bili2nb", "ok", info["line"]) | {"build": {
+        k: info[k] for k in ("version", "commit", "date", "dirty", "source")}}
+
+
 def _ffmpeg_checks() -> list[dict]:
     out = []
     for exe in ("ffmpeg", "ffprobe"):
@@ -88,6 +98,7 @@ def run_checks(online: bool = False) -> dict:
     else:
         checks.append(_check("python", "ok", py))
 
+    checks.append(_build_check())
     checks += _ffmpeg_checks()
 
     try:

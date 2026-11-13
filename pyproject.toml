@@ -35,6 +35,8 @@ build-backend = "hatchling.build"
 
 [tool.hatch.build.targets.wheel]
 packages = ["src/bili2nb"]
+# Written into the release zip by scripts/make_release.sh and git-ignored, so hatch would skip it.
+artifacts = ["src/bili2nb/_build_info.json"]
 
 [tool.pytest.ini_options]
 testpaths = ["tests"]

@@ -33,7 +33,7 @@ def ensure_utf8_streams() -> None:
             pass
 
 
-_GROUP_FLAGS = {"--help", "--install-completion", "--show-completion"}
+_GROUP_FLAGS = {"--help", "--install-completion", "--show-completion", "--version", "-V"}
 
 
 class _DefaultImportGroup(TyperGroup):
@@ -66,6 +66,25 @@ app = typer.Typer(
 )
 auth_app = typer.Typer(help="NotebookLM authentication.", no_args_is_help=True)
 app.add_typer(auth_app, name="auth")
+
+
+def _version_callback(value: bool) -> None:
+    if value:
+        from bili2nb import buildinfo
+
+        typer.echo(buildinfo.version_line())
+        raise typer.Exit()
+
+
+@app.callback()
+def _root(
+    version: bool = typer.Option(
+        False, "--version", "-V", callback=_version_callback, is_eager=True,
+        help=t("显示版本和构建信息后退出。", "Show the version and build, then exit."),
+    ),
+):
+    # No docstring on purpose: the Typer(help=...) text above is the group's help.
+    pass
 
 
 def _fail(err: Bili2nbError, as_json: bool) -> typer.Exit:

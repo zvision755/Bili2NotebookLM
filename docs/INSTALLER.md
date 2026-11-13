@@ -187,7 +187,7 @@ sh install.sh --uninstall        # 或：uv tool uninstall bili2nb
 | 5 | winget 装 `Gyan.FFmpeg` 后脚本能在**同一窗口**找到 ffmpeg/ffprobe | portable 包路径、Links 目录、杀软/SmartScreen；winget 未登录或源协议提示 |
 | 6 | `uv tool install` 成功，`bili2nb`、`bili2notebooklm` 出现在 bin 目录 | 依赖下载慢/被拦；Defender 对新 exe 的扫描 |
 | 7 | `uv tool update-shell` 把 bin 目录加入用户 PATH，**新终端**里命令可用 | Windows 上的行为未文档化 |
-| 8 | `bili2nb doctor` 的中文输出不乱码，必需项全 OK | 控制台编码（5.1 + 旧控制台）；`login-browser` 在没有 Edge/Chrome 时为 WARN 属正常 |
+| 8 | `bili2nb --version` 打印的提交号与发布包一致；`bili2nb doctor` 的中文输出不乱码，必需项全 OK | 控制台编码（5.1 + 旧控制台）；`login-browser` 在没有 Edge/Chrome 时为 WARN 属正常 |
 | 9 | `bili2nb convert <短视频> --audio-only` 本地产出 `audio.m4a`（不登录） | yt-dlp 与 ffmpeg 在 Windows 的路径/编码；B 站网络访问 |
 | 10 | 重跑 = 升级（`existing installation found`），不产生多份 | `--force --refresh` 在 Windows 上替换正在使用的 exe（若有终端正在运行 bili2nb 会失败） |
 | 11 | `-Uninstall` 移除两个命令，且不动工作目录/`.notebooklm` | — |

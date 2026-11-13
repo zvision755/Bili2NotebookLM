@@ -46,6 +46,22 @@ TMP=$(mktemp -d)
 trap 'rm -rf "$TMP"' EXIT
 git archive --format=zip --prefix=bili2nb-src/ -o "$TMP/bili2nb-src.zip" HEAD
 
+# Build stamp for `bili2nb --version` / `bili2nb doctor`: short commit, commit date, and whether the
+# working tree had uncommitted changes to tracked files while building (they are NOT in the zip).
+# It is added to the COPY inside the zip only; the file is git-ignored in the tree, so `git status`
+# stays clean. src/bili2nb/buildinfo.py reads it; pyproject.toml's wheel `artifacts` keeps it in the wheel.
+DATE=$(git show -s --format=%cs HEAD)
+DIRTY=false
+[ -z "$(git status --porcelain --untracked-files=no 2>/dev/null)" ] || DIRTY=true
+python3 - "$TMP/bili2nb-src.zip" "$REV" "$DATE" "$DIRTY" <<'PYEOF'
+import json, sys, zipfile
+zpath, rev, date, dirty = sys.argv[1:5]
+stamp = json.dumps({"commit": rev, "date": date, "dirty": dirty == "true"}) + "\n"
+with zipfile.ZipFile(zpath, "a", zipfile.ZIP_DEFLATED) as z:
+    z.writestr("bili2nb-src/src/bili2nb/_build_info.json", stamp)
+PYEOF
+echo "build stamp: $REV $DATE dirty=$DIRTY" >&2
+
 crlf() { awk '{ printf "%s\r\n", $0 }'; }   # stdin -> stdout with CRLF line endings
 
 for d in macos linux windows; do
@@ -83,6 +99,7 @@ Bili2NotebookLM 一键安装（macOS，Apple 芯片 / Intel）  源码版本 @RE
 装完后：bili2nb setup（登录 Google，用系统 Chrome/Edge，不下载浏览器）
         已经在安装时设了工作目录的，用 bili2nb auth login 只做登录即可。
 使用：bili2nb <B站链接或BV号>
+确认装的是哪一版：bili2nb --version（应显示 @REV@ 开头的提交号）
 只想自己手动上传（不登录 Google）：bili2nb prepare <B站链接或BV号>，会生成一个文件夹，把里面的文件拖进 NotebookLM 即可；
   末尾两行是文件夹的路径和链接（按住 Cmd/Ctrl 点击可打开）。
 卸载：sh install.sh --uninstall（不删工作目录和 Google 登录状态；会删掉安装器下载的 ffmpeg 文件夹）
@@ -110,6 +127,7 @@ Or, in Terminal, from this folder:
 After installing: bili2nb setup   (signs in to Google using your own Chrome/Edge; no browser is downloaded)
         If you already set the work directory during the install, bili2nb auth login does just the sign-in.
 Use:       bili2nb <Bilibili URL or BV id>
+Which build is installed: bili2nb --version (the commit shown should start with @REV@)
 Manual upload (no Google sign-in): bili2nb prepare <URL or BV id> builds one folder; drag its files into NotebookLM yourself.
            The last two lines name the folder (path and link; Cmd/Ctrl-click opens it).
 Uninstall: sh install.sh --uninstall   (keeps the work directory and your Google sign-in;
@@ -139,6 +157,7 @@ Bili2NotebookLM 一键安装（Linux，x86_64 / aarch64；未真实验证）  �
 装完后：bili2nb setup（登录 Google，用系统 Chrome/Edge，不下载浏览器）
         已经在安装时设了工作目录的，用 bili2nb auth login 只做登录即可。
 使用：bili2nb <B站链接或BV号>
+确认装的是哪一版：bili2nb --version（应显示 @REV@ 开头的提交号）
 只想自己手动上传（不登录 Google）：bili2nb prepare <B站链接或BV号>，会生成一个文件夹，把里面的文件拖进 NotebookLM 即可；
   末尾两行是文件夹的路径和链接（按住 Cmd/Ctrl 点击可打开）。
 卸载：sh install.sh --uninstall（不删工作目录和 Google 登录状态）
@@ -156,6 +175,7 @@ To make a folder the work directory (job records and temporary files) add --work
 After installing: bili2nb setup   (signs in to Google using your own Chrome/Edge; no browser is downloaded)
         If you already set the work directory during the install, bili2nb auth login does just the sign-in.
 Use:       bili2nb <Bilibili URL or BV id>
+Which build is installed: bili2nb --version (the commit shown should start with @REV@)
 Manual upload (no Google sign-in): bili2nb prepare <URL or BV id> builds one folder; drag its files into NotebookLM yourself.
            The last two lines name the folder (path and link; Cmd/Ctrl-click opens it).
 Uninstall: sh install.sh --uninstall   (keeps the work directory and your Google sign-in)
@@ -194,6 +214,7 @@ Bili2NotebookLM 一键安装（Windows 10/11 x64；ARM64 暂不支持）  源码
 不需要管理员权限。装完后新开一个终端：bili2nb setup（登录 Google，用系统 Edge/Chrome）
     已经在安装时设了工作目录的，用 bili2nb auth login 只做登录即可。
 使用：bili2nb <B站链接或BV号>
+确认装的是哪一版：bili2nb --version（应显示 @REV@ 开头的提交号）
 只想自己手动上传（不登录 Google）：bili2nb prepare <B站链接或BV号>，会生成一个文件夹，把里面的文件拖进 NotebookLM 即可；
   末尾两行是文件夹的路径和链接（按住 Cmd/Ctrl 点击可打开）。
 卸载：powershell -NoProfile -ExecutionPolicy Bypass -File .\install.ps1 -Uninstall（不删工作目录和 Google 登录状态）
@@ -218,6 +239,7 @@ No administrator rights needed. After installing, open a NEW terminal: bili2nb s
     (signs in to Google using your own Edge/Chrome). If you already set the work directory during the
     install, bili2nb auth login does just the sign-in.
 Use:       bili2nb <Bilibili URL or BV id>
+Which build is installed: bili2nb --version (the commit shown should start with @REV@)
 Manual upload (no Google sign-in): bili2nb prepare <URL or BV id> builds one folder; drag its files into NotebookLM yourself.
            The last two lines name the folder (path and link; Cmd/Ctrl-click opens it).
 Uninstall: powershell -NoProfile -ExecutionPolicy Bypass -File .\install.ps1 -Uninstall   (keeps the work directory and your Google sign-in)

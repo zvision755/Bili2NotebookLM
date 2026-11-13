@@ -107,6 +107,7 @@ bili2nb setup                                         # signing in to Google nee
 bili2nb <Bilibili URL or BV id>   # import straight into your NotebookLM (the command can also be written bili2notebooklm)
 bili2nb convert <URL or BV id>    # only produce audio + keyframe PDF locally; no Google sign-in needed
 bili2nb doctor                    # check the environment any time; --online makes one real call to NotebookLM
+bili2nb --version                 # print the version and build (commit, date): which build is installed
 ```
 
 ### Troubleshooting

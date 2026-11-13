@@ -60,10 +60,12 @@ irm <MAC>/install.ps1 | iex *>&1 | Tee-Object -FilePath install-test.log
 where.exe bili2nb bili2notebooklm ffmpeg ffprobe
 bili2nb --help | Select-Object -First 5
 bili2notebooklm --help | Select-Object -First 3
+bili2nb --version
+bili2notebooklm --version
 bili2nb doctor *>&1 | Tee-Object -FilePath install-test-doctor.log
 ```
 
-预期：命令都能找到；`doctor` 里 python / ffmpeg / ffprobe / yt-dlp / opencv / notebooklm-py / sdk-compat / pdf-font / work-dir 都是 `[ OK ]`；`google-login` 是 `[WARN]`（还没登录，正常）；`login-browser` 应为 `[ OK ]` 并显示检测到的 Edge / Chrome（两者都没有时才是 WARN）。安装脚本不会下载任何浏览器内核。
+预期：命令都能找到；两条 `--version` 各打印一行 `bili2nb 0.1.0 (<提交号>, <日期>)`，提交号应与你拿到的发布包 `README.txt` / `说明.txt` 第一行的“源码版本”一致（用来确认装的不是旧包）；`doctor` 里 python / ffmpeg / ffprobe / yt-dlp / opencv / notebooklm-py / sdk-compat / pdf-font / work-dir 都是 `[ OK ]`；`google-login` 是 `[WARN]`（还没登录，正常）；`login-browser` 应为 `[ OK ]` 并显示检测到的 Edge / Chrome（两者都没有时才是 WARN）。安装脚本不会下载任何浏览器内核。
 
 ## 6. 本地转换（不登录 Google）
 

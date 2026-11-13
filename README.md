@@ -107,6 +107,7 @@ bili2nb setup                                         # 登录 Google 需要图�
 bili2nb <B站链接 或 BV号>          # 直接导入到你的 NotebookLM（命令名也可以写成 bili2notebooklm）
 bili2nb convert <链接或BV号>       # 只在本地生成音频 + 关键帧 PDF，不需要登录 Google
 bili2nb doctor                    # 随时检查环境；加 --online 会真实连一次 NotebookLM
+bili2nb --version                 # 显示版本和构建（提交号、日期），用来确认装的是哪一版
 ```
 
 ### 常见问题

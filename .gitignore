@@ -59,6 +59,9 @@ frame_*.jpg
 frame_*.png
 /frames/
 
+# ---- build stamp (written into release zips by scripts/make_release.sh; read by bili2nb --version) ----
+/src/bili2nb/_build_info.json
+
 # ---- python / tooling ----
 .venv/
 __pycache__/
