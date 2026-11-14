@@ -4,13 +4,17 @@
 
 [![CI](https://github.com/zvision755/Bili2NotebookLM/actions/workflows/ci.yml/badge.svg)](https://github.com/zvision755/Bili2NotebookLM/actions/workflows/ci.yml)
 
-把一个公开的 B 站视频链接，一步导入你自己的 NotebookLM：
+把一个公开的 B 站视频，变成可以直接喂给 NotebookLM（或腾讯 ima 等任何知识库）的音频 + 关键帧 PDF。**核心是 `convert`**（本地完成，不需要登录 Google）：
 
 ```
-bili2notebooklm <B站链接 或 BV号>
+bili2nb convert <B站链接 或 BV号>
 ```
 
-CLI 会自动下载音频、抽取关键画面生成 PDF、**新建一个笔记本**、上传来源、等待 NotebookLM 处理完成（READY），最后打印笔记本链接。**多 P 视频默认处理全部分 P**：每个分 P 各自生成音频和 PDF，但所有分 P 只进**同一个**笔记本。转录和总结都由 NotebookLM 自己完成，本地不跑 Whisper、不调用任何 LLM。
+它会下载音频、抽取关键画面生成 PDF，最后整理出**一个文件夹** `<输出目录>/<BV号>-upload/`：每个分 P 一个音频（`P113 分P标题.m4a`）加一个 PDF（`P113 分P标题.pdf`），文件名按播放顺序排序，直接整个拖进 NotebookLM、腾讯 ima 或其它知识库即可（不用逐个文件夹找文件、不用改名）。命令的最后两行是这个文件夹的路径和 `file://` 链接。
+
+**自动上传是可选的**：已经在本机登录过一次 Google 时，`bili2nb <B站链接 或 BV号>`（即 `import`）还会替你**新建一个笔记本**、上传来源、等待 NotebookLM 处理完成（READY），最后打印笔记本链接。需要把分 P 合并成更少的文件来满足来源数量上限时，用 `prepare`（见下）。
+
+**多 P 视频默认处理全部分 P**：每个分 P 各自生成音频和 PDF；自动上传时所有分 P 只进**同一个**笔记本。转录和总结都由 NotebookLM 自己完成，本地不跑 Whisper、不调用任何 LLM。
 
 > 本机命令行。**macOS** 做过完整真实验证（含真实 NotebookLM 导入）；**macOS / Windows / Linux** 都由 GitHub Actions 自动测试（安装、离线测试、`doctor`、全局命令启动），但 Windows、Linux 上的真实 Google 登录与 NotebookLM 导入尚未验证。只处理你有权访问的公开视频；请遵守 B 站与版权规定，媒体文件只保存在本机。
 > NotebookLM 部分依赖**非官方**库 [notebooklm-py](https://github.com/teng-lin/notebooklm-py)（已固定 0.8.6），Google 可能随时改动接口导致失效。
@@ -104,8 +108,8 @@ bili2nb setup                                         # 登录 Google 需要图�
 ### 装好之后
 
 ```bash
-bili2nb <B站链接 或 BV号>          # 直接导入到你的 NotebookLM（命令名也可以写成 bili2notebooklm）
-bili2nb convert <链接或BV号>       # 只在本地生成音频 + 关键帧 PDF，不需要登录 Google
+bili2nb convert <链接或BV号>       # 核心：本地生成音频 + 关键帧 PDF，并整理成可直接拖进知识库的文件夹；不需要登录 Google
+bili2nb <B站链接 或 BV号>          # 可选：自动导入到你的 NotebookLM（命令名也可以写成 bili2notebooklm）
 bili2nb doctor                    # 随时检查环境；加 --online 会真实连一次 NotebookLM
 bili2nb --version                 # 显示版本和构建（提交号、日期），用来确认装的是哪一版
 ```
@@ -221,17 +225,28 @@ bili2nb BV1xxxxxxxxx --part 8-27 --merge-sources
 
 非终端环境（脚本/`--json`）不会弹任何提问，缺登录时返回错误码 `AUTH_REQUIRED`。
 
-### 只做本地转换（不需要登录 Google）
+### 核心：本地转换，得到可直接上传的文件夹（`convert`，不需要登录 Google）
 
 ```bash
-bili2notebooklm convert BV1VV4y1V7Pz --output ./out      # 产物：audio.m4a、keyframes.pdf、manifest.json
+bili2notebooklm convert BV1VV4y1V7Pz --output ./out      # 缓存：./out/<BV号>/P01_标题/{audio.m4a, keyframes.pdf, manifest.json}
+                                                         # 可直接上传：./out/<BV号>-upload/P01 标题.m4a、P01 标题.pdf …
 ```
 
-`convert` 与 `import` 一样：没指定 P 就处理全部分 P（每个分 P 一个子目录）。其他选项：`--part N|a-b|a,b,c`、`--frames auto|slides|scene|none`、`--audio-only`、`--keep-files`、`--force-new`（为同一视频另建一个笔记本）；仅 `import`：`--merge-sources`（见上）。
+`convert` 与 `import` 一样：没指定 P 就处理全部分 P。按分 P 存放的子目录（`<BV号>/P01_标题/`，每个里面都叫 `audio.m4a` / `keyframes.pdf`）是**缓存**：`import`、`retry`、`clean` 靠它工作，不要改动。给人用的是旁边的扁平文件夹 **`<BV号>-upload/`**：
 
-### 只生成文件，自己手动上传（`prepare`，不需要登录 Google）
+- 每个分 P 一个音频 `P113 分P标题.m4a`，有关键帧 PDF 的再加一个 `P113 分P标题.pdf`；**不合并**，序号补零（至少 3 位）所以按文件名排序就是播放顺序；单 P 视频同样适用。
+- 里面是真实文件（硬链接，不行就复制；不是符号链接），删掉任何一边都不会影响另一边。
+- **累计**：包含这个 BV 号下目前缓存里转换成功的**所有**分 P，不只是本次选的。先 `--part 1-50` 再 `--part 51-120`，文件夹里就是全部 120 个。
+- 再次运行只会替换**它自己生成的**文件（记录在隐藏的 `.bili2nb-upload.json`）；你放进去的其他文件不会被删除或覆盖，重名时新文件会加 ` (2)`。如果里面是 `prepare` 合并出来的一套，`convert` 会把它换成逐 P 的一套；之后再运行 `prepare` 又会换成它规划的那套。
+- 生成这个文件夹出错只会给一条警告，`convert` 仍然成功（退出码 0），缓存完好。不想要它：加 `--no-upload-folder`。`--json` 里多了 `upload_dir`、`upload_dir_url`、`upload_files`（文件名、路径、大小）等字段，原有字段不变。
 
-`import` 的时间几乎都花在上传上。如果你想自己拖进 NotebookLM（或先删掉不想要的文件再传），用：
+`import` 也会在本地转换完成后、上传之前生成同一个文件夹（只在日志里提一次路径）；上传失败时，错误提示会告诉你可以直接从这个文件夹手动上传。导入成功并自动清理本地文件时，文件夹里对应的文件也会一起清掉（见下文「本地文件会被怎么处理」）。
+
+其他选项：`--part N|a-b|a,b,c`、`--frames auto|slides|scene|none`、`--audio-only`、`--keep-files`、`--force-new`（为同一视频另建一个笔记本）；仅 `import`：`--merge-sources`（见上）。
+
+### 合并成更少的文件，自己手动上传（`prepare`，不需要登录 Google）
+
+`convert` 给的是逐 P 的文件，不合并。如果你的账号有来源数量上限（NotebookLM 免费账号 50 个），分 P 很多时放不下，就用 `prepare` 按上限合并（同样自己拖进 NotebookLM，或先删掉不想要的文件再传）：
 
 ```bash
 bili2notebooklm prepare BV1VV4y1V7Pz [--part 1-20] [--source-limit 50] [--max-file-mb 190] [--merge-sources] [--json]
@@ -297,6 +312,7 @@ BILI2NB_LANG=en bili2nb doctor        # 只这一条命令强制英文（Windows
 
 - **什么时候清**：任务整体完成之后，并且已经**核对过云端笔记本确实包含所有记录的来源**（多 P：全部来源都在且 READY；单 P：来源 ID 都在笔记本里）。核对没通过则**不清理**，文件保留并给出警告。清理发生在整个任务最后，不是边传边删。
 - **清什么**：只清**本次任务自己用到的**各分 P 文件夹（包括从缓存复用来的）、合并来源用的 `_merged/`，以及清空后的批次清单和 `<BV>/` 文件夹。同一个 `<BV>/` 里**本次没选中的分 P**（例如你之前用 `convert` 生成的）和其它无关文件**原样保留**，批次清单只改成描述剩下的分 P；所以导入别的分 P 不会误删你用 `convert` 做好的产物。所有待删路径必须在输出根目录之内，符号链接或越界路径一律跳过。清理出错只会给警告，不会让已成功的导入变失败。
+- **`<BV号>-upload/` 文件夹**：清理各分 P 文件夹时，会同时删除这个文件夹里**由 bili2nb 自己生成、并且指向被清掉的分 P** 的文件（`<BV号>/` 整个被清空时就是全部）；你放进去的其他文件绝不会动，文件夹里还有别的东西时会保留文件夹本身。文件是硬链接，所以删哪一边都不会损坏另一边。
 - **不清理**：用了 `--keep-files` 或 `--output`（你明确想保留文件）；失败 / 中断的任务（`retry` 续传需要这些文件）；直接返回已有笔记本的重复导入。
 - **看结果**：`--json` 里有 `cleanup`（`status`：`done` / `skipped` / `kept` / `failed_verify`，`freed_bytes`，`removed`，`kept_other_parts`），普通输出里有一行"释放了多少空间"。
 - **手动清理遗留文件**：失败后被新任务取代的旧任务、核对未通过而留下的文件，可以用 `clean`：

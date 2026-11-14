@@ -4,13 +4,17 @@
 
 [![CI](https://github.com/zvision755/Bili2NotebookLM/actions/workflows/ci.yml/badge.svg)](https://github.com/zvision755/Bili2NotebookLM/actions/workflows/ci.yml)
 
-Import a public Bilibili video into your own NotebookLM in one step:
+Turn a public Bilibili video into audio + a keyframe PDF you can feed straight into NotebookLM, Tencent ima or any other knowledge base. **The core is `convert`** (all local, no Google sign-in):
 
 ```
-bili2notebooklm <Bilibili URL or BV id>
+bili2nb convert <Bilibili URL or BV id>
 ```
 
-The CLI downloads the audio, picks key frames into a PDF, **creates a new notebook**, uploads the sources, waits until NotebookLM has processed them (READY) and prints the notebook link. **Multi-part videos are imported in full by default**: every part gets its own audio and PDF, but all parts go into **one** notebook. NotebookLM does the transcription and summarising itself; nothing runs locally (no Whisper, no LLM calls).
+It downloads the audio, picks key frames into a PDF and finishes with **one folder**, `<output>/<BV id>-upload/`: one audio (`P113 Part title.m4a`) and one PDF (`P113 Part title.pdf`) per part, named so they sort in playback order. Drag the whole folder into NotebookLM, ima or any other knowledge base (no opening one sub-folder per part, no renaming). The last two lines printed are the folder's path and its `file://` link.
+
+**Automatic upload is optional**: once you have signed in to Google on this computer, `bili2nb <Bilibili URL or BV id>` (that is `import`) also **creates a new notebook** for you, uploads the sources, waits until NotebookLM has processed them (READY) and prints the notebook link. When you need to merge parts into fewer files to fit a source limit, use `prepare` (below).
+
+**Multi-part videos are processed in full by default**: every part gets its own audio and PDF; with automatic upload all parts go into **one** notebook. NotebookLM does the transcription and summarising itself; nothing runs locally (no Whisper, no LLM calls).
 
 > A local command-line tool. **macOS** has been fully verified for real (including a real NotebookLM import). **macOS / Windows / Linux** are all tested automatically by GitHub Actions (install, offline tests, `doctor`, global command start-up), but real Google sign-in and NotebookLM import on Windows and Linux are not verified yet. Only process public videos you are allowed to access, respect Bilibili's rules and copyright; media files stay on your computer.
 > The NotebookLM part relies on the **unofficial** library [notebooklm-py](https://github.com/teng-lin/notebooklm-py) (pinned to 0.8.6); Google may change its interface at any time and break it.
@@ -105,7 +109,7 @@ bili2nb setup                                         # signing in to Google nee
 
 ```bash
 bili2nb <Bilibili URL or BV id>   # import straight into your NotebookLM (the command can also be written bili2notebooklm)
-bili2nb convert <URL or BV id>    # only produce audio + keyframe PDF locally; no Google sign-in needed
+bili2nb convert <URL or BV id>    # core: audio + keyframe PDF locally, plus a ready-to-upload folder; no Google sign-in needed
 bili2nb doctor                    # check the environment any time; --online makes one real call to NotebookLM
 bili2nb --version                 # print the version and build (commit, date): which build is installed
 ```
@@ -221,17 +225,28 @@ The first time you run it in a terminal it guides you (you can also run `bili2no
 
 Non-terminal environments (scripts / `--json`) never prompt; a missing sign-in returns the error code `AUTH_REQUIRED`.
 
-### Local conversion only (no Google sign-in)
+### Core: convert locally and get a ready-to-upload folder (`convert`, no Google sign-in)
 
 ```bash
-bili2notebooklm convert BV1VV4y1V7Pz --output ./out      # output: audio.m4a, keyframes.pdf, manifest.json
+bili2notebooklm convert BV1VV4y1V7Pz --output ./out      # cache: ./out/<BV id>/P01_Title/{audio.m4a, keyframes.pdf, manifest.json}
+                                                         # ready to upload: ./out/<BV id>-upload/P01 Title.m4a, P01 Title.pdf ...
 ```
 
-`convert` works like `import`: with no part given it processes all parts (one sub-folder per part). Other options: `--part N|a-b|a,b,c`, `--frames auto|slides|scene|none`, `--audio-only`, `--keep-files`, `--force-new` (create another notebook for the same video); `import` only: `--merge-sources` (see above).
+`convert` works like `import`: with no part given it processes all parts. The per-part sub-folders (`<BV id>/P01_Title/`, each holding a file called `audio.m4a` / `keyframes.pdf`) are the **cache**: `import`, `retry` and `clean` rely on it, so leave it alone. The folder meant for people is the flat one next to it, **`<BV id>-upload/`**:
 
-### Prepare files and upload by hand (`prepare`, no Google sign-in)
+- One audio `P113 Part title.m4a` per part, plus `P113 Part title.pdf` when the part has a keyframe PDF; **never merged**, numbers are zero-padded (at least 3 digits) so sorting by name is playback order; single-part videos work the same way.
+- Real files (hardlinks, copies when links are not possible; never symlinks), so deleting either side never damages the other.
+- **Cumulative**: it lists every part of this BV that is currently converted OK in the cache, not just the ones you selected this time. `--part 1-50` followed by `--part 51-120` leaves all 120 in the folder.
+- A rerun replaces only the files **it created itself** (listed in a hidden `.bili2nb-upload.json`); anything else you put there is never removed or overwritten (a name clash gets a ` (2)` suffix). If the folder holds a merged set written by `prepare`, `convert` replaces it with the per-part set; running `prepare` afterwards replaces that with its planned set.
+- A problem building this folder is only a warning: `convert` still succeeds (exit code 0) and the cache is intact. To skip it add `--no-upload-folder`. `--json` gains `upload_dir`, `upload_dir_url` and `upload_files` (name, path, size); the existing fields are unchanged.
 
-Almost all the time of `import` goes into uploading. If you would rather drag the files into NotebookLM yourself (or delete some first), use:
+After the local convert stage and before any upload, `import` builds the same folder (its path is mentioned once in the log); if the upload fails, the error tells you the files can be uploaded by hand from that folder. When a successful import cleans its local files, the matching files in the folder go too (see "What happens to local files" below).
+
+Other options: `--part N|a-b|a,b,c`, `--frames auto|slides|scene|none`, `--audio-only`, `--keep-files`, `--force-new` (create another notebook for the same video); `import` only: `--merge-sources` (see above).
+
+### Merge into fewer files and upload by hand (`prepare`, no Google sign-in)
+
+`convert` gives one file per part and never merges. If your account has a source limit (a free NotebookLM account: 50) and there are too many parts, use `prepare` to merge them to fit (you still drag the files in yourself, or delete some first):
 
 ```bash
 bili2notebooklm prepare BV1VV4y1V7Pz [--part 1-20] [--source-limit 50] [--max-file-mb 190] [--merge-sources] [--json]
@@ -297,6 +312,7 @@ After a successful `import`, the local audio / keyframe PDF are no longer needed
 
 - **When**: after the whole job has completed **and the cloud notebook has been checked to contain every recorded source** (multi-part: all sources present and READY; single part: the source ids are in the notebook). If the check does not pass, **nothing is cleaned**: the files are kept with a warning. Cleaning happens at the very end of the job, not while uploading.
 - **What**: only the part folders **this job used** (including ones reused from the cache), `_merged/` for merged sources, and the emptied batch manifest and `<BV>/` folder. **Parts of the same `<BV>/` that were not selected this time** (for example ones you made earlier with `convert`) and unrelated files are **left untouched**, and the batch manifest is only rewritten to describe the remaining parts; importing other parts therefore never deletes what you made with `convert`. Every path to delete must be inside the output root; symlinks and paths outside it are skipped. A cleaning error is only a warning and never turns a successful import into a failure.
+- **The `<BV id>-upload/` folder**: when the part folders are cleaned, the files in this folder that **bili2nb itself wrote and that point at a removed part** go too (all of them when `<BV>/` is emptied); anything else you put there is never touched, and the folder itself stays when something else is in it. The files are hardlinks, so deleting either side never damages the other.
 - **Not cleaned**: with `--keep-files` or `--output` (you clearly want the files); failed / interrupted jobs (`retry` needs the files); repeated imports that just return an existing notebook.
 - **Seeing the result**: `--json` has `cleanup` (`status`: `done` / `skipped` / `kept` / `failed_verify`, `freed_bytes`, `removed`, `kept_other_parts`), and normal output has a line saying how much space was freed.
 - **Cleaning leftovers by hand**: old jobs replaced by a new one after a failure, and files left because the cloud check did not pass, can be cleaned with `clean`:

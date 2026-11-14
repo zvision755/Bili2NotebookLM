@@ -622,3 +622,26 @@ SceneDetect 失败 → 回退定时取帧并写 warning（单元测试覆盖）�
 
 未验证：真实 NotebookLM 上是否消除了 171/240 那类失败（只是保证清理不再被中途异常跳过、残留不再跨重试累积、原因不再丢失）；Windows 上的日志路径与编码；8 次/30 s 封顶对真实网络是否足够。
 
+
+## `convert` 以可直接上传的文件夹收尾：核心是转换，自动上传可选（2026-11-15）
+
+背景：嵌套缓存 `<输出>/<BV>/P113_<标题>/{audio.m4a, keyframes.pdf, manifest.json}` 对手动上传很不友好（120 个子目录、240 个文件全叫 `audio.m4a` / `keyframes.pdf`）。产品定位调整为：`convert` 是核心，输出要能直接拖进 NotebookLM、腾讯 ima 或任何知识库；`import` 自动上传是可选项；`prepare` 用于合并以满足来源数量上限。**嵌套缓存布局、任务库结构、上传与重试逻辑都没有改动。**
+
+改动：
+- 新模块 `src/bili2nb/uploadfolder.py`：从 `prepare` 里抽出平铺文件夹的写入（命名、硬链接或复制、暂存目录、所有权清单 `.bili2nb-upload.json`、只删自己的文件、绝不动未知文件），`prepare` 与 `convert` 共用同一份代码、同一个文件夹 `<输出>/<BV号>-upload/`。清单新增 `mode` 和每个文件的 `parts`（旧清单仍可读）。
+- `convert` 默认在最后生成**不合并**的逐 P 文件夹（`P113 分P标题.m4a`、有 PDF 才有 `P113 分P标题.pdf`，编号宽度规则与 `prepare` 相同：至少 3 位）。**累计**：扫描缓存里该 BV 当前转换成功的全部分 P（再叠加本次结果），所以 `--part 1-50` 后接 `--part 51-120` 得到全部 120 个。里面若是 `prepare` 合并出的一套，只替换清单里记录的自己的文件；之后运行 `prepare` 又换回它规划的那套。生成出错只给警告，`convert` 仍退出 0，嵌套输出完好。`--no-upload-folder` 跳过。
+- 输出：文本模式最后几行是"N 个文件，合计 X"、文件夹路径、`file://` 链接（TTY 下 OSC 8，管道不带转义码）；`--json` 新增 `upload_dir`、`upload_dir_url`、`upload_total_bytes`、`upload_files`（失败或跳过时为 null/空，失败另有 `upload_dir_error`），原有字段未动。
+- `import` / 裸链接：本地转换完成后、任何上传之前，尽力而为地生成同一个文件夹，日志里提一次路径；上传失败时错误提示（文本与 `--json` 的 `upload_dir` / `manual_upload_hint`）和 `status`（`upload_dir`、`upload_dir_url`、一行提示）说明可以从该文件夹手动上传。上传行为、暂存的 `P02_audio.m4a` 文件名、任务库结构、重试逻辑未改。
+- `clean`（以及导入成功后的自动清理，二者共用 `cleanup_job_files`）：**改动前** `clean` 完全不碰 `<BV>-upload`（它与 `<BV>/` 同级、不在清理范围内），清掉分 P 目录后文件夹会留着指向已不存在的缓存。**现在**：清掉某个 BV 的分 P 目录后，只删除 `<BV>-upload` 里**清单记录的、且 parts 全部属于被清掉分 P 的**文件（`<BV>/` 整个被清空时即清单里的全部）；未知文件、清单没记录的文件一律不动；清单没有 `parts` 信息的旧版本在"还有别的分 P 留下"时不动；文件夹里还有别的东西就保留文件夹，否则连同清单一起删；符号链接形式的文件夹或越出输出根目录的路径一律跳过；dry-run（`clean` 不加 `--yes`）不删任何文件。结果里多了 `upload_files_removed`。硬链接保证删哪一边都不会损坏另一边。
+- 文档与帮助：`README.md`、`README.en.md`、`scripts/make_release.sh` 里生成的各平台 `说明.txt` / `README.txt`、顶层 `--help` 与 `convert` / `import` / `prepare` 的帮助都按"convert 核心、import 可选、prepare 用于合并"重写，全部走 `t("中文","English")`。
+
+已验证：
+
+| 项目 | 做法 | 结果 |
+|---|---|---|
+| 单元测试 | 新增 `tests/unit/test_upload_folder.py`（33 个，离线；假下载器/转换器会留下带完整 `manifest.json` 的真实缓存）：命名与顺序（补零、`P009` < `P010` < `P113`）、单 P 视频、Windows 不安全字符（`/\:*?"<>\|`、末尾点和空格）、硬链接（同 inode）与硬链接失败回退复制、删任一侧不伤另一侧、两次部分运行累计、缓存里损坏的分 P 不列出、仅音频、PDF 缺失的分 P、convert 替换 prepare 合并的一套并被 prepare 换回、`prepare` 与 `convert` 逐 P 命名一致、未知用户文件（含同名文件、符号链接、伪造的清单指向目录外）绝不删除或覆盖、构建失败不让 convert 失败（退出 0、警告、无半成品文件夹、上一次的内容保留）、`--no-upload-folder`、文本最后三行是计数/路径/URL（含空格和中文的路径）、`--json` 字段、英文无汉字、`clean` 各种情形（整批清空、部分清除、合并文件跨越保留的分 P、符号链接文件夹、与导入的自动清理联动、保留其它分 P 和用户文件）、`import` 在上传前建好文件夹并在日志里只提一次路径、上传失败的错误与 `status` 带文件夹提示、文件夹出错不让导入失败、模块不导入 `notebooklm` / `bili2nb.notebook` | 33 通过 |
+| 全量 | `uv run pytest -q`；`uv run ruff check .` | `969 passed, 13 skipped`（之前 936 通过）；`All checks passed!` |
+| 真实运行 1（单 P，无登录） | 本机，`BILI2NB_HOME` 与 `--output` 都在临时目录：`bili2nb convert BV1VV4y1V7Pz --output <临时>` | exit 0；`BV1VV4y1V7Pz-upload/` 里 2 个文件（`P001 Excel新函数IMAGE()…%.m4a` 6052382 字节、`….pdf` 2365614 字节）；与缓存里的 `audio.m4a`（inode 51882020）、`keyframes.pdf`（inode 51882042）inode 相同、链接数 2；最后三行是"2 个文件，合计 8.0 MB…"、绝对路径、`file://` 链接 |
+| 真实运行 2（多 P，累计） | `bili2nb convert BV1z3NY66EY1 --part 8-9 --output <临时>`，再 `--part 10` | 第一次文件夹 4 个文件；第二次 6 个：`P008/P009/P010 ….m4a` 与 `….pdf`，每个都与对应缓存文件 inode 相同（链接数 2）；缓存里 `P008_…`、`P009_…`、`P010_…` 三个子目录原样保留；两次的最后几行都是计数、路径、`file://` 链接；测完已删除临时目录 |
+
+未验证：**没有在 Windows / Linux 上运行**（文件名安全性、硬链接回退只靠单元测试和 macOS 的等价路径）；**没有把文件夹真正拖进 NotebookLM 或腾讯 ima**，所以这些文件名/数量/大小是否被它们接受、逐 P 文件数超过来源上限时（120 个分 P = 240 个文件）账号层面的限制，都没有验证（超过上限用 `prepare`）；`import` 的新增建文件夹步骤和失败提示只用假的 NotebookLM 对象测过，**没有对真实 NotebookLM 运行 `import` / `retry` / `auth`**，没有碰 Google 账号，没有读 `~/.notebooklm`；OSC 8 链接只测了字符串，没有在真实终端里点击；硬链接的已知取舍同 `prepare`：用其他程序**原地改写**文件内容会同时改掉缓存里的那份（删除、重命名、移动不受影响）。本记录写在提交之后用 `scripts/make_release.sh` 重新生成 `release/` 之前，其中的构建标记提交号是最后那个提交。
