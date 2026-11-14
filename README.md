@@ -320,7 +320,7 @@ bili2notebooklm status <job_id>      # 查看某个任务
 bili2notebooklm retry <job_id>       # 从上次检查点继续，不会重复建本/重复上传
 ```
 
-对限流与网络错误，工具会最多自动尝试 5 次（指数退避），仍失败则保留任务，等你 `retry`。Ctrl-C 会把任务标成中断，同样可 `retry`。
+对限流与网络错误，工具会最多自动尝试 8 次（等待 2、4、8、16、30、30、30 秒，略带随机抖动），仍失败则保留任务，等你 `retry`。失败原因（含底层网络错误）见 `bili2nb status <job_id>` 的 detail，完整过程在工作目录的 `logs/<job_id>.log`（不含 Cookie/令牌）。Ctrl-C 会把任务标成中断，同样可 `retry`。
 
 ### 登录失效（AUTH_REQUIRED，退出码 20）
 

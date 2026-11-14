@@ -307,6 +307,7 @@ class MultiPartMixin:
             remaining = self._backoff(lambda: cleanup(nb, job.orphans), "cleanup orphans")
             job = self.store.update(job.job_id, orphans=sorted(remaining))
         plan = dict(job.plan)
+        self._sweep_stubs(job, plan, when="start of upload")
         for it in plan["items"]:
             if it["source_id"]:
                 self.log(t(f"  {it['title']} 已上传（{it['source_id']}），跳过。", f"  {it['title']} already uploaded ({it['source_id']}); skipping."))
@@ -363,20 +364,41 @@ class MultiPartMixin:
                 job = self._add_warning(
                     job, t(f"来源《{it['title']}》的标题未能设置，云端暂显示为文件名（内容不受影响）。",
                        f"Could not set the title of source \"{it['title']}\"; the cloud shows the file name for now (content is unaffected)."))
-        sweep = getattr(self.adapter, "sweep_stuck_stubs", None)
-        if sweep:  # a dropped upload can leave a stuck stub that still counts against the quota
-            names = set()
-            for it in plan["items"]:
-                if it["path"]:
-                    base = Path(it["path"]).name
-                    names.add(base if it["merge"] else f"P{it['parts'][0]:02d}_{base}")
-            gone = sweep(nb, set(want), names) or []
-            if gone:
-                job = self._add_warning(
-                    job, t(f"已清理 {len(gone)} 个上传中断时残留的未完成来源（本任务自己的，非 READY）。",
-                       f"Removed {len(gone)} unfinished source(s) left by interrupted uploads (this job's own, not READY)."))
+        # a dropped upload can leave a stuck stub that still counts against the quota
+        gone = self._sweep_stubs(job, plan, when="finalize")
+        if gone:
+            job = self._add_warning(
+                job, t(f"已清理 {len(gone)} 个上传中断时残留的未完成来源（本任务自己的，非 READY）。",
+                   f"Removed {len(gone)} unfinished source(s) left by interrupted uploads (this job's own, not READY)."))
         self._cloud_verified.add(job.job_id)  # every recorded source is in the cloud: cleanup may run
         return job
+
+    @staticmethod
+    def _upload_file_names(plan: dict) -> set[str]:
+        """Cloud titles our own uploads carry: the merged file name, or the staged per-part name
+        `P02_audio.m4a`. Both are unique to this job (the ownership evidence for sweeping stubs)."""
+        names = set()
+        for it in plan["items"]:
+            if it["path"]:
+                base = Path(it["path"]).name
+                names.add(base if it["merge"] else f"P{it['parts'][0]:02d}_{base}")
+        return names
+
+    def _sweep_stubs(self, job: Job, plan: dict, *, when: str) -> list[str]:
+        """Best effort (never raises): delete stuck PREPARING/ERROR registrations whose title is
+        exactly one of this job's upload file names and whose id the job did not record. READY /
+        PROCESSING and everything else is never touched (enforced by the adapter)."""
+        sweep = getattr(self.adapter, "sweep_stuck_stubs", None)
+        if not sweep or not job.notebook_id:
+            return []
+        keep = {it["source_id"] for it in plan["items"] if it["source_id"]}
+        try:
+            gone = list(sweep(job.notebook_id, keep, self._upload_file_names(plan)) or [])
+        except Exception as exc:  # noqa: BLE001
+            self._jlog(f"sweep ({when}): skipped, {type(exc).__name__}")
+            return []
+        self._jlog(f"sweep ({when}): removed {len(gone)} stuck stub(s) {sorted(gone)}")
+        return gone
 
     @staticmethod
     def _stage_unique_name(path: Path, it: dict) -> Path | None:

@@ -91,7 +91,7 @@ def convert_parts(
     plan_fn: Callable[..., list[dl.VideoInfo]] | None = None,
     convert_fn: Callable[..., dict] | None = None,
     sleep: Callable[[float], None] = time.sleep,
-    backoff_base: float = 3.0,
+    backoff_base: float = 2.0,
 ) -> dict:
     """`part` is a part number or a `--part` spec (8 / 8-27 / 1,3,5 / 1-3,7); None = all parts."""
     ref, chosen, warnings = resolve_part(parse_url(url), part)  # validates BEFORE any network call

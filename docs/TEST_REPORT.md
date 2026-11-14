@@ -607,3 +607,18 @@ SceneDetect 失败 → 回退定时取帧并写 warning（单元测试覆盖）�
 说明：`make_release.sh` 的 `dirty` 只表示"打包时工作区里已跟踪的文件有未提交改动"；zip 内容永远是 HEAD（`git archive`），那些改动并不在包里——这样标记能提醒"这次是在不干净的工作区里打的包"，但不代表包里混进了未提交内容。本记录写在提交 `e52238f` 之后；`release/` 在最后一个提交之后用同一个脚本重新生成，所以其中标记的提交号是最后那个提交，不是 `e52238f`。
 
 **未验证**：没有在真实的 Windows 或 Linux 上安装或运行 `--version`（Windows 上 `uv` 对 zip 源码包的处理、`CREATE_NO_WINDOW` 标志下 git 回退都只靠代码阅读和 macOS 的等价路径）；没有用 PowerShell 的 `install.ps1` 装过这个包；没有对着发布包 zip 在真实用户机器上做"解压 → 双击安装 → `bili2nb --version`"整条流程（只用 `uv tool install` 装了同一份 zip 到临时目录）；没有联网、没有访问 Google / NotebookLM。
+
+## 上传失败加固：保护清理路径、开头清扫残留、保留真实原因、任务日志、退避调整（2026-11-14）
+
+背景：用户在 Windows 上做的真实 120 分 P 导入（任务 `20261112-135706-910a`，计划 240 个来源）在 171/240 处因 NETWORK_ERROR/RequestError 失败。代码审阅确认三个缺陷，本次修复。**以下全部只做了单元测试（假的 SDK 对象），没有对真实 NotebookLM 验证，也没有在 Windows 上验证。** 没有改动 `_fresh_connections` / `fresh=` / 每次调用新建客户端 / 分块上传的连接处理（这些等 Windows 网络诊断结果出来再说）。
+
+| 项 | 改动 | 单元测试 |
+|---|---|---|
+| 1 保护 reconcile | `NotebookAdapter.upload_file` 网络错误分支：`_reconcile`、`sources.list` 出错都只记日志不抛出；仍按所有权证据（SDK 异常带的 `source_id`、本次调用新出现且名字匹配的卡住来源、reconcile 看到的卡住匹配）删除；删不掉的进入 `_pending_orphans`（`drain_orphans()`，导入器写入任务记录）；连云端都查不了时 `source_id` 证据也进 `_pending_orphans`，错误码仍是可重试的 NETWORK_ERROR（detail 带 `orphan_pending=`），原始错误不被清理失败掩盖 | `test_reconcile_failure_still_deletes…`、`test_listing_fails_everywhere…`、`test_delete_failure_after_reconcile_failure…` |
+| 2 开头清扫 | `importer_multi._m_upload` 在清理已记录 orphans 之后调用与收尾相同的 `sweep_stuck_stubs`（标题恰好是本任务某个上传文件名、状态 PREPARING/ERROR、id 不在任务已记录的来源里；READY/PROCESSING 与其他一律不碰）；文件名集合抽成 `_upload_file_names`，收尾与开头共用；尽力而为，失败不影响运行，删除个数写入任务日志。单 P 导入器**未加**：它的上传文件名是通用的 `audio.m4a`/`keyframes.pdf`，不满足"文件名属于本任务"的证据规则，用户自己的同名文件可能被误删 | `test_start_of_upload_sweeps…`、`test_sweep_failure_at_start_never_fails_the_run`，原收尾清扫用例仍通过 |
+| 3 保留原因 | `map_sdk_error` 与上传分支的 NETWORK_ERROR `error_detail` = 异常类 + 简短消息 + `__cause__` 链（如 `curl: (56)`），经 `joblog.sanitize`：去掉 Cookie/认证头/Bearer/令牌键值、URL 只留主机、总长 ≤300；`status` 文本与 `--json` 都显示 `error_detail` | `test_sanitize_…`、`test_describe_exc_…`、`test_map_sdk_error_network_detail_…`、`test_failed_job_stores_cause…` |
+| 4 任务日志 | 新增 `src/bili2nb/joblog.py`；`<工作目录>/logs/<job_id>.log`（与任务库同一目录；`/logs/` 与 `*.log` 已被 .gitignore）追加带时间戳的行：运行开始/结束/失败、各阶段进度行、每次上传尝试失败及原因、重试及等待秒数、清理/清扫结果；同样脱敏；写失败不会影响任务。`status` 打印日志路径，失败的 `extra.log_path` 也带路径 | `test_joblog_…`、`test_start_of_upload_sweeps…` |
+| 5 退避 | `retry.py`：最多 8 次尝试（1 次 + 7 次重试），基数 2 s，指数、封顶 30 s、最多 +20% 抖动（`jitter` 可注入；单元测试里固定为 0）→ 等待 2、4、8、16、30、30、30 s；`RETRYABLE` 未变；README/DEV_LOG/V1.2_DESIGN 的旧数字已改 | `test_backoff_schedule_…`、`test_with_backoff_reports_events…`，原有上限/等待用例按新数字更新 |
+
+未验证：真实 NotebookLM 上是否消除了 171/240 那类失败（只是保证清理不再被中途异常跳过、残留不再跨重试累积、原因不再丢失）；Windows 上的日志路径与编码；8 次/30 s 封顶对真实网络是否足够。
+

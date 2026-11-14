@@ -158,7 +158,7 @@ def prepare_upload(
     plan_fn=None,
     convert_fn=None,
     sleep: Callable[[float], None] = time.sleep,
-    backoff_base: float = 3.0,
+    backoff_base: float = 2.0,
 ) -> dict:
     source_limit = validate_source_limit(source_limit)
     max_bytes = GROUP_MAX_BYTES if max_file_bytes is None else max_file_bytes

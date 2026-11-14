@@ -389,6 +389,10 @@ def _print_job(res: dict) -> None:
         typer.echo(t("  cleaned  : 云端核对未通过，本地文件已保留", "  cleaned  : cloud check failed, local files kept"))
     if res.get("error_code"):
         typer.echo(f"  error    : {res['error_code']} - {res.get('error_message')}")
+        if res.get("error_detail"):
+            typer.echo(t("  detail   : ", "  detail   : ") + str(res["error_detail"]))
+    if res.get("log_path"):
+        typer.echo(t("  log      : ", "  log      : ") + str(res["log_path"]))
     for w in res.get("warnings", []):
         typer.echo(f"  warning  : {w}")
     typer.echo(f"  timings  : {res.get('timings_sec')}")
@@ -464,7 +468,9 @@ def status(job_id: str = typer.Argument(..., help="Job id"),
     if job is None:
         raise _fail(Bili2nbError("JOB_NOT_FOUND", t(f"找不到任务 {job_id}。用 `bili2nb jobs` 查看。",
                                                 f"Job {job_id} not found. Run `bili2nb jobs` to list jobs.")), as_json)
-    _emit(job_to_dict(job), as_json)
+    res = job_to_dict(job)
+    res["log_path"] = str(JobStore().path.parent / "logs" / f"{job.job_id}.log")
+    _emit(res, as_json)
 
 
 @app.command("retry")

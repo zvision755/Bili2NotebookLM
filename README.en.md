@@ -320,7 +320,7 @@ bili2notebooklm status <job_id>      # show one job
 bili2notebooklm retry <job_id>       # continue from the last checkpoint, no second notebook / re-upload
 ```
 
-For rate limiting and network errors the tool retries automatically up to 5 times (exponential backoff); if it still fails, the job is kept for you to `retry`. Ctrl-C marks the job interrupted, which can also be `retry`-ed.
+For rate limiting and network errors the tool retries automatically up to 8 times (waits of 2, 4, 8, 16, 30, 30, 30 s plus a little jitter); if it still fails, the job is kept for you to `retry`. Ctrl-C marks the job interrupted, which can also be `retry`-ed. The underlying cause is shown as `detail` by `bili2nb status <job_id>`, and the full story is in `logs/<job_id>.log` in the work directory (no cookies or tokens).
 
 ### Sign-in expired (AUTH_REQUIRED, exit code 20)
 

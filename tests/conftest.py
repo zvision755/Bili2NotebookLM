@@ -61,3 +61,9 @@ def lang_en(monkeypatch):
 def _isolated_tools_dir(monkeypatch, tmp_path_factory):
     """Never pick up (or depend on) the developer's real private ffmpeg directory."""
     monkeypatch.setenv("BILI2NB_TOOLS_DIR", str(tmp_path_factory.mktemp("no-private-tools") / "tools"))
+
+
+@pytest.fixture(autouse=True)
+def _no_retry_jitter(monkeypatch):
+    """Backoff delays are asserted exactly: no random jitter in unit tests."""
+    monkeypatch.setattr("bili2nb.retry.default_jitter", lambda: 0.0)

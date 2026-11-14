@@ -18,6 +18,7 @@ from typing import Any, TypeVar
 
 from bili2nb.errors import Bili2nbError
 from bili2nb.i18n import t as tr
+from bili2nb.joblog import describe_exc, sanitize
 from bili2nb.notebook import sdk_compat
 
 T = TypeVar("T")
@@ -134,7 +135,8 @@ def map_sdk_error(exc: BaseException, *, default: str) -> Bili2nbError:
     if isinstance(exc, nl.SourceProcessingError):
         return Bili2nbError("SOURCE_NOT_READY", tr("NotebookLM 报告来源处理失败。", "NotebookLM reported that source processing failed."), detail=name)
     if isinstance(exc, (*net_errors(), OSError)):
-        return Bili2nbError("NETWORK_ERROR", tr("网络或服务端错误。", "Network or server error."), detail=name)
+        return Bili2nbError("NETWORK_ERROR", tr("网络或服务端错误。", "Network or server error."),
+                            detail=describe_exc(exc))  # class + short message + cause chain, sanitized
     return Bili2nbError(default, tr(f"NotebookLM 调用失败 ({name})", f"NotebookLM call failed ({name})"), detail=name)
 
 
@@ -145,6 +147,14 @@ class NotebookAdapter:
         # Source ids THIS process registered/observed as stuck and could not delete yet. Callers
         # (the importer) persist them in the job record via `drain_orphans()`.
         self._pending_orphans: set[str] = set()
+        # Optional sink for secret-free diagnostics (the importer points it at the per-job log).
+        self.log_hook: Callable[[str], None] | None = None
+
+    def _note(self, msg: str) -> None:
+        hook = self.log_hook
+        if hook is not None:
+            with contextlib.suppress(Exception):  # diagnostics must never change behaviour
+                hook(sanitize(msg, 600))
 
     def drain_orphans(self) -> list[str]:
         """Hand over (and forget) the ids of our own stuck sources that still need deleting."""
@@ -310,36 +320,63 @@ class NotebookAdapter:
             try:
                 src = await client.sources.add_file(notebook_id, path, title=title, wait=False)
             except net_errors() as exc:
-                found = await self._reconcile(client, notebook_id, names, before_ids, reconcile_sec)
+                cause = describe_exc(exc)
+                self._note(f"upload {path.name}: connection lost ({cause}); looking for what landed")
+                # Everything below is cleanup/diagnosis: a failure here must NEVER mask `exc`
+                # (the original NETWORK_ERROR is what the caller retries on).
+                found = None
+                try:
+                    found = await self._reconcile(client, notebook_id, names, before_ids, reconcile_sec)
+                except Exception as rexc:  # noqa: BLE001
+                    self._note(f"upload {path.name}: reconcile failed ({describe_exc(rexc)})")
                 if found is not None and found.status.name in _USABLE:
                     return found.id
+                evidence = {getattr(exc, "source_id", None)} - {None}
+                listed = True
                 try:
                     now = await client.sources.list(notebook_id)
-                except Exception:  # noqa: BLE001 - best effort
-                    now = []
-                evidence = {getattr(exc, "source_id", None)} - {None}
+                except Exception as lexc:  # noqa: BLE001 - best effort
+                    now, listed = [], False
+                    self._note(f"upload {path.name}: sources.list failed ({describe_exc(lexc)})")
                 evidence |= {s.id for s in now if s.id not in before_ids and s.title in names}
-                _, failed = await self._delete_owned(client, notebook_id, now, evidence)
+                if found is not None:  # a stuck match reconcile saw (PREPARING/ERROR) is ours too
+                    evidence.add(found.id)
+                deleted, failed = await self._delete_owned(client, notebook_id, now, evidence)
+                # Provably ours (SDK-attached id / seen by reconcile) but never deleted because we
+                # could not list or delete: remember it so the importer persists it as an orphan.
+                unlisted = {i for i in evidence if i not in deleted and i not in failed}
+                if not listed:
+                    self._pending_orphans |= unlisted
+                self._note(f"upload {path.name}: cleanup deleted={sorted(deleted)} "
+                           f"could_not_delete={sorted(failed)} unverified={sorted(unlisted)}")
                 if failed:
                     raise Bili2nbError(
                         "UPLOAD_FAILED",
                         tr("上传未完成（服务端断开连接，留下未能清理的未完成来源）。已避免重复上传；请使用 retry 重试。",
                            "The upload did not finish (the server dropped the connection and left unfinished sources "
                            "that could not be cleaned up). Duplicate uploads were avoided; use retry."),
-                        detail=f"{type(exc).__name__} orphan_source_ids={','.join(sorted(failed))}",
+                        detail=sanitize(f"{cause} orphan_source_ids={','.join(sorted(failed))}"),
                         extra={"orphan_source_ids": sorted(failed)},
                     ) from exc
-                if evidence:
+                if unlisted and not listed:
+                    # Could not even look: stay retryable. The ids are in `_pending_orphans`, so the
+                    # next attempt (and the persisted job record) deletes them while still stuck.
+                    raise Bili2nbError(
+                        "NETWORK_ERROR", tr("上传时连接中断，且无法核对云端残留；已记下可疑来源，重试时会先清理。",
+                                        "The connection dropped during upload and the cloud could not be checked; the suspect sources were noted and are cleaned first on retry."),
+                        detail=sanitize(f"{cause} orphan_pending={','.join(sorted(unlisted))}"),
+                    ) from exc
+                if deleted:
                     raise Bili2nbError(
                         "NETWORK_ERROR", tr("上传时连接中断；已清理该次留下的未完成来源，可安全重试。",
                                         "The connection dropped during upload; the unfinished sources it left were cleaned up, so retrying is safe."),
-                        detail=f"{type(exc).__name__} orphan_deleted={','.join(sorted(evidence))}",
+                        detail=sanitize(f"{cause} orphan_deleted={','.join(sorted(deleted))}"),
                     ) from exc
                 # Nothing of ours landed on the server: repeating is safe -> retryable code.
                 raise Bili2nbError(
                     "NETWORK_ERROR", tr("上传时连接中断，云端未收到该文件（可安全重试）。",
                                     "The connection dropped during upload and the cloud did not receive the file (safe to retry)."),
-                    detail=type(exc).__name__,
+                    detail=cause,
                 ) from exc
             # Live: each upload leaves an extra stuck registration (same name) behind. It is ours
             # because it appeared during THIS call.
@@ -456,9 +493,12 @@ class NotebookAdapter:
             return deleted
 
         try:
-            return self._run(op, default="NETWORK_ERROR")
-        except Exception:  # noqa: BLE001 - cosmetic/quota hygiene must not fail a finished import
+            out = self._run(op, default="NETWORK_ERROR")
+        except Exception as exc:  # noqa: BLE001 - quota hygiene must not fail the run
+            self._note(f"sweep: skipped ({describe_exc(exc)})")
             return []
+        self._note(f"sweep: removed {len(out)} stuck stub(s) {sorted(out)}")
+        return out
 
     def wait_ready(self, notebook_id: str, source_id: str, timeout: float = 600.0) -> SourceInfo:
         """Block until the source is READY; raises SOURCE_NOT_READY on error/timeout."""

@@ -39,7 +39,7 @@
 - 发现并修复：视频短于 15 秒时定时取帧得到 0 帧；B 站对不存在的视频/分 P 报错不清晰（改为先用公开接口预检）；分 P 标题重复与 CID 缺失。
 
 ### Gate 3：`import` 与重复建本
-- 任务库（SQLite）按阶段打检查点：`created → converted → notebook_created → uploaded → ready → done`；幂等键为（视频 BV+CID、账号、模式）；对限流/网络错误做有上限的指数退避（最多 5 次）。
+- 任务库（SQLite）按阶段打检查点：`created → converted → notebook_created → uploaded → ready → done`；幂等键为（视频 BV+CID、账号、模式）；对限流/网络错误做有上限的指数退避（V1.2 起最多 8 次，见 retry.py）。
 - 真实导入暴露**重复建本**：SDK 的自动重试重发了非幂等的"创建笔记本"。修复：创建时关闭 SDK 内部重试，并在连接中断后先核对再决定（先写失败测试再修）。
 - 修复后一度仍偶发重复建本，后在 Gate 4 找到更底层原因（见下）。
 

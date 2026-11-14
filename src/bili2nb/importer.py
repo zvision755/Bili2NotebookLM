@@ -20,9 +20,10 @@ from bili2nb.config import default_output_root
 from bili2nb.errors import Bili2nbError
 from bili2nb.i18n import t as tr
 from bili2nb.importer_multi import MultiPartMixin
+from bili2nb.joblog import JobLog, log_path, sanitize
 from bili2nb.jobs.db import COMPLETED, FAILED, INTERRUPTED, RUNNING, Job, JobStore
 from bili2nb.notebook.adapter import make_title, notebook_url
-from bili2nb.retry import MAX_ATTEMPTS, RETRYABLE, with_backoff  # noqa: F401  (re-exported)
+from bili2nb.retry import BASE_DELAY, MAX_ATTEMPTS, RETRYABLE, with_backoff  # noqa: F401  (re-exported)
 from bili2nb.selection import resolve_part
 
 
@@ -47,7 +48,9 @@ class Importer(MultiPartMixin):
         plan_parts_fn: Callable[..., list[dl.VideoInfo]] | None = None,
         sleep: Callable[[float], None] = time.sleep,
         log: Callable[[str], None] = _stderr,
-        backoff_base: float = 3.0,
+        backoff_base: float = BASE_DELAY,
+        jitter: Callable[[], float] | None = None,
+        log_dir: Path | None = None,
     ):
         self.store = store
         self.adapter = adapter
@@ -59,14 +62,36 @@ class Importer(MultiPartMixin):
         else:
             self._plan_fn = dl.plan_parts
         self.sleep = sleep
-        self.log = log
+        self._user_log = log
         self.backoff_base = backoff_base
+        self._jitter = jitter
+        # per-job diagnostics file <work_dir>/logs/<job_id>.log (work dir = the job DB's folder)
+        self._log_dir = Path(log_dir) if log_dir else Path(store.path).parent / "logs"
+        self._jl: JobLog | None = None
         self._cloud_verified: set[str] = set()  # job ids whose sources were confirmed in the cloud THIS run
 
     # ------------------------------------------------------------ helpers
+    def log(self, msg: str) -> None:
+        """Progress line for the user; also appended to the job's log file once a job is running."""
+        self._user_log(msg)
+        self._jlog(msg)
+
+    def _jlog(self, msg: str) -> None:
+        if self._jl is not None:
+            self._jl.write(msg)
+
+    def log_path_for(self, job_id: str) -> Path:
+        return log_path(self._log_dir.parent, job_id)
+
+    def _open_job_log(self, job: Job) -> None:
+        self._jl = JobLog(self._log_dir / f"{job.job_id}.log")
+        if hasattr(self.adapter, "log_hook"):
+            self.adapter.log_hook = self._jlog
+
     def _backoff(self, fn: Callable[[], object], what: str):
         """Bounded retry with exponential backoff, only for errors safe to repeat."""
-        return with_backoff(fn, what, log=self.log, sleep=self.sleep, base=self.backoff_base)
+        return with_backoff(fn, what, log=self.log, sleep=self.sleep, base=self.backoff_base,
+                            jitter=self._jitter, on_event=self._jlog)
 
     def _preflight(self) -> None:
         """Verify the NotebookLM session BEFORE any media is downloaded."""
@@ -174,6 +199,9 @@ class Importer(MultiPartMixin):
         self.store.bump_attempts(job.job_id)
         job = self.store.update(job.job_id, status=RUNNING, error_code=None, error_message=None,
                                 error_detail=None)
+        self._open_job_log(job)
+        self._jlog(f"=== run started: job {job.job_id} attempt {job.attempts} "
+                   f"status/stage {job.status}/{job.stage}")
         try:
             if job.parts:  # multi-part job (V1.2)
                 job = self._multi_stages(job)
@@ -183,10 +211,12 @@ class Importer(MultiPartMixin):
                 job = self._stage_upload(job)
                 job = self._stage_ready(job)
             job = self.store.update(job.job_id, status=COMPLETED, stage="done")
+            self._jlog("=== run finished: COMPLETED")
             job = self._cleanup(job)
             return self.result(job)
         except KeyboardInterrupt:
             job = self.store.update(job.job_id, status=INTERRUPTED)
+            self._jlog("=== run interrupted (Ctrl+C)")
             raise Bili2nbError(
                 "INTERRUPTED", tr(f"已中断。进度已保存，可继续: bili2nb retry {job.job_id}",
                                   f"Interrupted. Progress is saved; resume with: bili2nb retry {job.job_id}"),
@@ -197,11 +227,15 @@ class Importer(MultiPartMixin):
                                     error_message=e.message, error_detail=e.detail)
             e.extra.update(self._extra(cur))
             e.extra["retry_hint"] = f"bili2nb retry {cur.job_id}"
+            e.extra["log_path"] = str(self.log_path_for(cur.job_id))
+            self._jlog(f"=== run FAILED: {e.code} - {sanitize(e.message)}"
+                       f"{' | ' + sanitize(e.detail) if e.detail else ''}")
             raise
         except Exception as exc:
             cur = self.store.update(job.job_id, status=FAILED, error_code="INTERNAL",
                                     error_message=tr(f"未预期错误 ({type(exc).__name__})",
                                                             f"Unexpected error ({type(exc).__name__})"))
+            self._jlog(f"=== run FAILED: INTERNAL {type(exc).__name__}")
             raise Bili2nbError("INTERNAL", tr(f"未预期错误 ({type(exc).__name__})",
                                               f"Unexpected error ({type(exc).__name__})"),
                                extra=self._extra(cur)) from exc
@@ -401,6 +435,7 @@ def job_to_dict(job: Job, *, reused: bool = False) -> dict:
         "files_cleaned": job.files_cleaned,
         "cleanup": job.options.get("cleanup"),
         "attempts": job.attempts,
+        "error_detail": job.error_detail,
         "timings_sec": job.timings,
         "warnings": list(job.warnings),
         "reused": reused,

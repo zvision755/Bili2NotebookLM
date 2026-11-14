@@ -332,7 +332,7 @@ def test_retry_also_preflights_auth(env):
 def test_rate_limit_backs_off_then_succeeds(env):
     env.nlm.upload_failures["audio.m4a"] = [Bili2nbError("RATE_LIMITED", "429")] * 2
     res = env.run()
-    assert res["status"] == COMPLETED and env.sleeps == [5.0, 15.0]  # exponential, bounded
+    assert res["status"] == COMPLETED and env.sleeps == [5.0, 10.0]  # exponential (base 5), bounded
     assert env.nlm.upload_calls.count("audio.m4a") == 3
 
 
@@ -341,8 +341,8 @@ def test_persistent_rate_limit_stops_after_limit_and_stays_resumable(env):
     with pytest.raises(Bili2nbError) as e:
         env.run()
     assert e.value.code == "RATE_LIMITED"
-    assert env.nlm.upload_calls.count("audio.m4a") == MAX_ATTEMPTS == 5  # bounded, not infinite
-    assert env.sleeps == [5.0, 15.0, 45.0, 135.0]  # exponential backoff, N-1 waits
+    assert env.nlm.upload_calls.count("audio.m4a") == MAX_ATTEMPTS == 8  # bounded, not infinite
+    assert env.sleeps == [5.0, 10.0, 20.0, 30.0, 30.0, 30.0, 30.0]  # doubling, capped at 30 s, N-1 waits
     assert env.store.get(e.value.extra["job_id"]).status == FAILED
 
 
@@ -471,7 +471,7 @@ def test_cli_help_shows_only_implemented_options():
 
 def test_network_errors_are_retried_up_to_the_bound_then_job_stays_resumable(env):
     env.nlm.upload_failures["audio.m4a"] = [Bili2nbError("NETWORK_ERROR", "reset")] * 4
-    res = env.run()  # 4 failures then success = within the 5-attempt bound
+    res = env.run()  # 4 failures then success = within the 8-attempt bound
     assert res["status"] == COMPLETED and len(env.sleeps) == 4
     env2 = Env(env.tmp / "b")
     env2.nlm.upload_failures["audio.m4a"] = [Bili2nbError("NETWORK_ERROR", "reset")] * 99
