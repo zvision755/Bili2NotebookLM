@@ -13,7 +13,8 @@ from collections.abc import Callable
 from pathlib import Path
 
 from bili2nb import cleanup as cleanup_mod
-from bili2nb import pipeline, planner
+from bili2nb import layout, pipeline, planner
+from bili2nb import uploadfolder as uf
 from bili2nb.bilibili import downloader as dl
 from bili2nb.bilibili.parser import VideoRef, parse_url
 from bili2nb.config import default_output_root
@@ -207,6 +208,7 @@ class Importer(MultiPartMixin):
                 job = self._multi_stages(job)
             else:  # single part: the proven V1.1 path, also used by every pre-V1.2 job
                 job = self._stage_convert(job, info)
+                self._build_upload_folder(job)
                 job = self._stage_notebook(job)
                 job = self._stage_upload(job)
                 job = self._stage_ready(job)
@@ -228,6 +230,7 @@ class Importer(MultiPartMixin):
             e.extra.update(self._extra(cur))
             e.extra["retry_hint"] = f"bili2nb retry {cur.job_id}"
             e.extra["log_path"] = str(self.log_path_for(cur.job_id))
+            self._add_manual_upload_hint(e.extra, cur)
             self._jlog(f"=== run FAILED: {e.code} - {sanitize(e.message)}"
                        f"{' | ' + sanitize(e.detail) if e.detail else ''}")
             raise
@@ -239,6 +242,48 @@ class Importer(MultiPartMixin):
             raise Bili2nbError("INTERNAL", tr(f"未预期错误 ({type(exc).__name__})",
                                               f"Unexpected error ({type(exc).__name__})"),
                                extra=self._extra(cur)) from exc
+
+    def _out_root_for(self, job: Job) -> Path:
+        out = job.options.get("output")
+        return Path(out).expanduser() if out else default_output_root()
+
+    def _build_upload_folder(self, job: Job) -> None:
+        """Best effort, after the local convert stage and BEFORE any upload: the same flat `<BV>-upload/` folder
+        `convert` makes, so a failed upload can be finished by dragging the files in by hand. Never raises,
+        never changes the job."""
+        try:
+            series = job.video_title or ""
+            if job.parts:
+                current = [uf.part_from_result({"part": p["part"], "part_title": p["title"],
+                                                "audio_path": p["audio_path"], "pdf_path": p.get("pdf_path"),
+                                                "visual": p.get("visual")}, series)
+                           for p in job.parts if p.get("convert") == "done" and p.get("audio_path")]
+                total = job.options.get("part_count")
+            else:
+                m = layout.read_manifest(Path(job.output_dir)) if job.output_dir else None
+                current = [uf.part_from_result(
+                    {"part": (m or {}).get("part") or job.options.get("part") or 1,
+                     "part_title": (m or {}).get("part_title") or job.video_title,
+                     "audio_path": job.audio_path, "pdf_path": job.pdf_path, "visual": job.visual}, series)]
+                total = None
+            built, _warn = uf.try_build_unmerged(
+                self._out_root_for(job), job.video_id or "", series_title=series, total_parts=total,
+                current=[p for p in current if p])
+            if built is not None:
+                self.log(tr(f"已生成可手动上传的文件夹（自动上传失败时可直接拖进 NotebookLM）：{built['upload_dir']}",
+                            f"Ready-to-upload folder built (if the automatic upload fails, drag these files into "
+                            f"NotebookLM by hand): {built['upload_dir']}"))
+        except Exception as exc:  # noqa: BLE001 - a convenience folder must never fail an import
+            self._jlog(f"upload folder: skipped, {type(exc).__name__}")
+
+    @staticmethod
+    def _add_manual_upload_hint(extra: dict, job: Job) -> None:
+        up = uf.find_for_job(job.output_dir, job.video_id)
+        if up is not None:
+            extra["upload_dir"] = str(up)
+            extra["manual_upload_hint"] = tr(
+                f"也可以手动上传：把文件夹 {up} 里的文件拖进 NotebookLM（或其它知识库）。",
+                f"You can also upload by hand: drag the files in the folder {up} into NotebookLM (or any other knowledge base).")
 
     def _stage_convert(self, job: Job, info: dl.VideoInfo | None) -> Job:
         opts = job.options
@@ -457,6 +502,10 @@ def job_to_dict(job: Job, *, reused: bool = False) -> dict:
              "merged": i["merge"], "bytes": i["bytes"], "source_id": i["source_id"], "ready": i["ready"]}
             for i in plan.get("items", [])
         ]
+    up = uf.find_for_job(job.output_dir, job.video_id)
+    if up is not None and not job.files_cleaned:
+        d["upload_dir"] = str(up)
+        d["upload_dir_url"] = up.as_uri()
     if Importer._file_ok(job.audio_path):
         d["audio_path"] = job.audio_path
     if Importer._file_ok(job.pdf_path):

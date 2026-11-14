@@ -55,13 +55,21 @@ class _DefaultImportGroup(TyperGroup):
 
 app = typer.Typer(
     cls=_DefaultImportGroup,
-    help="Bilibili video -> NotebookLM (audio + keyframe PDF).\n\n"
-    + t("Usage: bili2notebooklm <B站链接 或 BV号>   (first run guides you through setup)\n\n"
-        "Multi-part (分P) videos: all parts go into ONE notebook unless you pick some with ?p=N or "
-        "--part (8, 8-27, 1,3,5, 1-3,7).",
-        "Usage: bili2notebooklm <Bilibili URL or BV id>   (first run guides you through setup)\n\n"
-        "Multi-part videos: all parts go into ONE notebook unless you pick some with ?p=N or "
-        "--part (8, 8-27, 1,3,5, 1-3,7)."),
+    help=t("B站视频 -> 音频 + 关键帧 PDF，可直接拖进 NotebookLM、腾讯 ima 等知识库。\n\n"
+           "核心：bili2notebooklm convert <B站链接 或 BV号>（本地完成，无需登录）得到一个按播放顺序命名、"
+           "可直接上传的文件夹 <BV号>-upload。\n\n"
+           "可选：bili2notebooklm <B站链接 或 BV号>（即 import）自动新建 NotebookLM 笔记本并上传"
+           "（先登录一次 Google，首次运行会引导设置）。需要合并分P以满足来源数量上限时用 prepare。\n\n"
+           "多P（分P）视频默认处理全部分P；用 ?p=N 或 --part（8、8-27、1,3,5、1-3,7）只选一部分。",
+           "Bilibili video -> audio + keyframe PDF, ready to drag into NotebookLM, Tencent ima or any other "
+           "knowledge base.\n\n"
+           "Core: bili2notebooklm convert <Bilibili URL or BV id> (all local, no login) gives a ready-to-upload "
+           "folder <BV>-upload named in playback order.\n\n"
+           "Optional: bili2notebooklm <Bilibili URL or BV id> (that is import) creates a NotebookLM notebook and "
+           "uploads automatically (sign in to Google once; the first run guides you through setup). Use prepare "
+           "to merge parts to fit a source limit.\n\n"
+           "Multi-part videos: all parts are processed unless you pick some with ?p=N or "
+           "--part (8, 8-27, 1,3,5, 1-3,7)."),
     no_args_is_help=True,
 )
 auth_app = typer.Typer(help="NotebookLM authentication.", no_args_is_help=True)
@@ -97,6 +105,8 @@ def _fail(err: Bili2nbError, as_json: bool) -> typer.Exit:
         for k in ("job_id", "notebook_url", "retry_hint"):
             if k in err.extra:
                 typer.echo(f"  {k}: {err.extra[k]}", err=True)
+        if err.extra.get("manual_upload_hint"):
+            typer.echo(f"  {err.extra['manual_upload_hint']}", err=True)
     return typer.Exit(err.exit_code)
 
 
@@ -275,7 +285,16 @@ class Frames(str, Enum):
     none = "none"
 
 
-@app.command("convert")
+@app.command(
+    "convert",
+    help=t("本地转换（核心功能，无需登录）：每个分 P 的音频 + 关键帧 PDF，并整理成一个可直接拖进 NotebookLM、"
+           "腾讯 ima 或其它知识库的文件夹 <输出目录>/<BV号>-upload/（每个分 P 一个音频 + 一个 PDF，文件名自带分 P 序号和标题）。"
+           "自动上传（import）是可选的；需要合并文件以满足来源数量上限时用 prepare。",
+           "Convert locally (the core feature, no login): per part audio + keyframe PDF, plus ONE ready-to-upload "
+           "folder <output>/<BV>-upload/ (one audio + one PDF per part, named with the part number and title) to "
+           "drag into NotebookLM, Tencent ima or any other knowledge base. Automatic upload (import) is "
+           "optional; use prepare to merge files to fit a source limit."),
+)
 def convert(
     url: str = typer.Argument(..., help="Bilibili video URL or BV number (bilibili.com or b23.tv)"),
     frames: Frames = typer.Option(Frames.auto, "--frames", help="Keyframe mode."),
@@ -284,10 +303,15 @@ def convert(
         None, "--part", metavar="SPEC", help=_PART_HELP + " Default: ALL parts."
     ),
     audio_only: bool = typer.Option(False, "--audio-only", help="Audio only (same as --frames none)."),
+    no_upload_folder: bool = typer.Option(
+        False, "--no-upload-folder",
+        help=t("不生成可直接上传的文件夹 <BV号>-upload（默认会生成）。",
+               "Do not build the ready-to-upload folder <BV>-upload (built by default).")),
     as_json: bool = typer.Option(False, "--json", help="Single JSON object on stdout."),
 ):
-    """Convert locally only (no Google login): per part audio + keyframes.pdf + manifest.json."""
+    from bili2nb import uploadfolder as uf
     from bili2nb.batch import convert_parts
+    from bili2nb.config import default_output_root
 
     _require_tools_first(as_json)
     try:
@@ -300,6 +324,7 @@ def convert(
                                                        "Interrupted. Temp files were removed; no incomplete output was left behind.")), as_json)
     except Bili2nbError as e:
         raise _fail(e, as_json)
+    uf.attach_to_convert_result(res, (output or default_output_root()).expanduser(), enabled=not no_upload_folder)
     if as_json:
         sys.stdout.write(json.dumps(res, ensure_ascii=False) + "\n")
         return
@@ -315,9 +340,20 @@ def convert(
             typer.echo(f"       visual : {v['status']} - {v.get('reason', '')}")
     for w in res.get("warnings", []):
         typer.echo(f"  warning: {w}")
+    if res.get("upload_dir"):  # LAST: the folder path, then its file:// link
+        typer.echo("\n".join(uf.summary_lines(
+            {"files": res["upload_files"], "upload_dir": res["upload_dir"], "upload_dir_url": res["upload_dir_url"]},
+            tty=_is_tty())))
 
 
-@app.command("prepare")
+@app.command(
+    "prepare",
+    help=t("无需登录：把分 P 合并成不超过来源数量上限的文件，放进一个文件夹自己拖进 NotebookLM。"
+           "分 P 不多、不需要合并时，直接用 convert 就有逐 P 的可上传文件夹。",
+           "No login: merge parts into at most as many files as a source limit allows and put them in ONE folder "
+           "to drag into NotebookLM yourself. When you do not need merging, convert already leaves a per-part "
+           "ready-to-upload folder."),
+)
 def prepare_cmd(
     url: str = typer.Argument(..., help="Bilibili video URL or BV number (bilibili.com or b23.tv)"),
     frames: Frames = typer.Option(Frames.auto, "--frames", help="Keyframe mode."),
@@ -334,7 +370,6 @@ def prepare_cmd(
         False, "--merge-sources", help="Merge parts into as FEW files as the size limit allows."),
     as_json: bool = typer.Option(False, "--json", help="Single JSON object on stdout."),
 ):
-    """No login needed: build ONE folder of upload-ready files (audio + keyframe PDF) to drag into NotebookLM yourself."""
     from bili2nb import prepare as prep
 
     _require_tools_first(as_json)
@@ -391,6 +426,9 @@ def _print_job(res: dict) -> None:
         typer.echo(f"  error    : {res['error_code']} - {res.get('error_message')}")
         if res.get("error_detail"):
             typer.echo(t("  detail   : ", "  detail   : ") + str(res["error_detail"]))
+    if res.get("upload_dir") and res.get("status") != "completed":
+        typer.echo(t("  手动上传 : ", "  by hand  : ") + t(
+            f"可以把文件夹 {res['upload_dir']} 里的文件拖进 NotebookLM", f"drag the files in {res['upload_dir']} into NotebookLM"))
     if res.get("log_path"):
         typer.echo(t("  log      : ", "  log      : ") + str(res["log_path"]))
     for w in res.get("warnings", []):
@@ -414,7 +452,14 @@ def _guard(fn, as_json: bool):
         raise _fail(e, as_json) from None
 
 
-@app.command("import")
+@app.command(
+    "import",
+    help=t("可选：转换后自动新建 NotebookLM 笔记本并上传，等到 READY（需要先登录一次 Google）。"
+           "只想要可直接上传的文件夹时用 convert（无需登录）；上传失败时也可以从 <BV号>-upload 文件夹手动上传。",
+           "Optional: convert, then create a NEW NotebookLM notebook, upload and wait until READY (needs a one-time "
+           "Google sign-in). Use convert (no login) when you only want the ready-to-upload folder; if an upload "
+           "fails you can also upload by hand from the <BV>-upload folder."),
+)
 def import_(
     url: str = typer.Argument(..., help="Bilibili video URL (bilibili.com or b23.tv)"),
     frames: Frames = typer.Option(Frames.auto, "--frames", help="Keyframe mode."),
@@ -442,8 +487,6 @@ def import_(
     ),
     as_json: bool = typer.Option(False, "--json", help="Single JSON object on stdout."),
 ):
-    """Convert and import into a NEW NotebookLM notebook (audio + keyframe PDF), wait until READY."""
-
     _require_tools_first(as_json)
     _ensure_setup(sys.stdin.isatty() and sys.stdout.isatty() and not as_json)
 
@@ -507,7 +550,8 @@ def clean(
 
     Lists failed/interrupted jobs that a newer job replaced, and completed jobs whose files are still on
     disk. Never touches running jobs, the newest failed job (`retry` needs it) unless you name its id,
-    or anything kept via --keep-files / --output."""
+    or anything kept via --keep-files / --output. The flat <BV>-upload folder's files that came from the removed
+    parts go too (only files bili2nb wrote there; your own files in it are never touched)."""
     from bili2nb import cleanup as cl
     from bili2nb.config import default_output_root
     from bili2nb.importer import human_bytes
@@ -529,7 +573,7 @@ def clean(
             j = by_id[e["job_id"]]
             res = cl.cleanup_job_files(j, root, protect=cl.protected_dirs(jobs_all, {j.job_id}, root))
             e.update(removed=res["removed"], freed_bytes=res["freed_bytes"], warnings=res["warnings"],
-                     kept_other_parts=res["kept_other_parts"])
+                     kept_other_parts=res["kept_other_parts"], upload_files_removed=res["upload_files_removed"])
             freed += res["freed_bytes"]
             if res["status"] == "done":
                 store.update(j.job_id, files_cleaned=True)
@@ -547,6 +591,10 @@ def clean(
         note = f"  [{e['skipped']}]" if e["skipped"] else ""
         size = e.get("freed_bytes", e["size_bytes"])
         typer.echo(f"{e['job_id']}  {e['status']:<11} {human_bytes(size):>10}  {(e['video'] or '')[:40]}{note}")
+        if e.get("upload_files_removed"):
+            typer.echo(t(f"  同时删除了上传文件夹里对应的 {e['upload_files_removed']} 个文件（仅限 bili2nb 自己生成的，其它文件不动）。",
+                         f"  Also removed {e['upload_files_removed']} matching file(s) from the upload folder "
+                         "(only files bili2nb wrote; anything else is left alone)."))
         for w in e.get("warnings", []):
             typer.echo(f"  warning: {w}")
     if yes:

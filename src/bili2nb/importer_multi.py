@@ -172,6 +172,7 @@ class MultiPartMixin:
     # ------------------------------------------------------------------ stages
     def _multi_stages(self, job: Job) -> Job:
         job = self._m_convert(job)
+        self._build_upload_folder(job)
         job = self._m_plan(job)
         job = self._stage_notebook(job)
         job = self._m_upload(job)
