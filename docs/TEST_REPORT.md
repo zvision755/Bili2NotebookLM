@@ -682,3 +682,20 @@ SceneDetect 失败 → 回退定时取帧并写 warning（单元测试覆盖）�
 - **没有在真实 Windows 上验证**：`FILE_ATTRIBUTE_HIDDEN` 是否真的被设上、资源管理器默认是否看不到该文件、"替换已隐藏文件"在真实 NTFS 上的行为（假 API 只模拟了我们已知的规则）、`ctypes` 调 `kernel32` 的签名在 Windows 上是否按预期工作。
 - **没有在真实 Windows 控制台**（PowerShell 5.1 / Windows Terminal / cmd）上看 `--help`：中文宽字符折行、字体和代码页下的显示只在 macOS 终端和 Rich 的宽度计算下验证过；窗口窄到 60 列以下时 Typer 自己会截断选项名那一列（如 `--no-upload-folder`），不是帮助文字，没有处理。
 - 其它命令的运行时输出（如 `auth login` 结束时的 "Login finished…"、`auth check` 的 "Auth OK…"、`jobs` 的 "(no jobs yet)"）在中文模式下仍是英文，不在这次范围内。
+
+## 大笔记本上的续传：只读请求自带重试、整段只读一次来源列表（2026-11-15）
+
+**背景（真实故障，Windows）**：120 个分 P / 240 个来源的任务停在 171/240，`retry` 9 次仍失败，错误为 `curl: (56) Connection closed abruptly`；某个分 P 的 PDF 8 次尝试都失败，每次约 5 秒，任务日志里没有"connection lost … looking for what landed"，说明断在 `upload_file` 里 `add_file` 之前的 `sources.list`，文件一个字节都没发出。只读探测：`notebooks.list` 12/12 成功；小笔记本 `notebooks.get` 全成功；这个 172 来源的笔记本 `notebooks.get` 2/12、`sources.list` 1/12 成功；复用连接、新建连接、HTTP/2 与 HTTP/1.1 都没差别；响应头 2–3 秒到、正文中途被关；成功一次要 3–10 秒。云端实际 172 个来源全部 READY、无空壳，任务库只记了 171 个（多出的一个是上传成功但回执丢失的 PDF）。原因（用户路由器透明代理，还是 Google 服务端掐断大响应）未查明，不在本次范围。结论：笔记本大了以后，读来源列表这个大响应容易断，而每传一个文件都要先完整读一次，整段上传过不去。
+
+**改动**（`src/bili2nb/notebook/adapter.py`，调用方与命令行用法不变）：
+- **只读请求自带重试**：`sources.list`、`notebooks.get_or_none` 是幂等读，新增 `_read`：网络类错误（`NetworkError` / `ServerError` / 超时 / `OSError`）最多 6 次，等待 1、2、4、8、15 秒（+≤20% 抖动）。理由：实测单次成功率约 10%–20%、一次 3–10 秒，6 次约 60%（1−0.85⁶…1−0.9⁶），外面 importer 本来还有 8 次退避包住整步，合起来基本必过；等待短是因为失败本身就要几秒。每次失败（含脱敏后的底层原因）写进任务日志（`read attempt i/6 failed (...)`）。最后一次仍失败则原样抛出，映射为可重试的 `NETWORK_ERROR`，原因保留。认证、限流不在内层重试。`list_sources`、`finalize_sources`、`cleanup_owned`、`_reconcile`（3 次，避免拖长 90 秒窗口）、`notebook_exists` 也都走它。
+- **一次运行只完整读一次列表**：适配器按笔记本缓存最近一次读到的来源列表，开头的 `sweep_stuck_stubs` 与第一个 `upload_file` 共用；之后用本进程自己的上传/删除增量维护。`before_ids` 仍是"本次 add_file 之前云端已有"的快照，`taken` 照旧不被复用，同名可用来源照旧复用不重传。
+- **不使用缓存的情形（安全优先）**：① 有 `owned` / 待清理孤儿要删时一律重读（删之前必须看到最新状态，READY/PROCESSING 永不删）；② 缓存里有同名、未被占用、但不可用（PREPARING/ERROR）的来源时重读（它可能已变 READY）；③ `add_file` 报网络错误后丢弃缓存，由 `_reconcile` 和随后的核对重读。
+- **上传后的"孪生空壳"检查**：原先每传一个文件再读一次列表。现在只做单次尝试；失败一次、或第一次检查没发现孪生就在本次运行里停用（多 P 路径还有结尾的 sweep，按精确文件名兜底）；只要还在发现孪生就继续检查。取舍：不再每个文件都实时清孪生，换来每个文件少一次大响应。
+- **开头 `sweep_stuck_stubs`** 读列表也走重试，仍是尽力而为，全部失败只记日志、不影响运行；删除规则不变（精确文件名 + 状态为 PREPARING/ERROR + 不在任务记录里）。
+- **"云端已有、任务库没记"**：不需要新逻辑，已有的同名可用来源复用就覆盖（多 P 暂存名如 `P86_keyframes.pdf` 唯一，缓存/重读到的 READY 来源按名字复用，`taken` 里别的分 P 的 id 不会被当成它）；新增单测钉住。
+- 单 P 路径（`importer.py`）共用 `upload_file`，只多了读重试；单文件仍按原逻辑做一次孪生检查。
+
+**已验证（macOS，假 SDK 对象，离线）**：新增 `tests/unit/test_read_resilience.py` 10 个：列表前 3 次断开后成功且 3 次失败都写日志；列表一直失败时是 `NETWORK_ERROR`、保留 `curl: (56)`、没上传任何东西；5 个文件只读 ≤2 次列表（而不是 5 次）；孪生检查失败后停用；云端已有未记录来源被复用、被别的分 P 占用的 id 不被复用；只凭名字不删、READY 不删；owned 的卡住来源用重读的最新状态才删（缓存里是旧的 READY 也不会误判）；`sweep` 重试且与上传共用读取；`sweep` 读不到只是跳过；`notebook_exists` 重试。原有 2 个诊断测试按"每次读自带重试"更新了调用序号。全量 `uv run pytest -q`：`1000 passed, 13 skipped`；`uv run ruff check .`：`All checks passed!`。
+
+**未验证**：**没有对真实 NotebookLM 运行**（没有 import / retry / auth）；6 次内层重试在真实 170+ 来源笔记本上能否把整段续传跑完、重试等待是否合适，要等在 Windows 上用户同意后跑真实 retry。若断开是网络层按响应大小掐断，重试也可能一直失败，此时任务仍会保留、可再次 `retry`。

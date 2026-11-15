@@ -136,7 +136,7 @@ def _upload(fake, adapter=None):
 
 
 def test_reconcile_failure_still_deletes_our_stuck_stub_and_original_error_propagates():
-    fake = Sources(fail_list_on={2})  # call 1 = before, call 2 = inside _reconcile
+    fake = Sources(fail_list_on={2, 3, 4})  # call 1 = before; 2-4 = every attempt inside _reconcile
     a, go = _upload(fake)
     notes = []
     a.log_hook = notes.append
@@ -150,7 +150,7 @@ def test_reconcile_failure_still_deletes_our_stuck_stub_and_original_error_propa
 def test_listing_fails_everywhere_sdk_source_id_goes_to_pending_orphans_and_stays_retryable():
     exc = nl.NetworkError("Server disconnected")
     exc.source_id = "stub1"
-    fake = Sources(fail_list_on={2, 3}, drop_exc=exc)
+    fake = Sources(fail_list_on=set(range(2, 40)), drop_exc=exc)
     a, go = _upload(fake)
     with pytest.raises(Bili2nbError) as ei:
         go()
@@ -160,7 +160,7 @@ def test_listing_fails_everywhere_sdk_source_id_goes_to_pending_orphans_and_stay
 
 
 def test_delete_failure_after_reconcile_failure_is_remembered_as_orphan():
-    fake = Sources(fail_list_on={2}, delete_fails=True)
+    fake = Sources(fail_list_on={2, 3, 4}, delete_fails=True)
     a, go = _upload(fake)
     with pytest.raises(Bili2nbError) as ei:
         go()

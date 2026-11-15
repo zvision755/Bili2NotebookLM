@@ -9,6 +9,7 @@ from __future__ import annotations
 import asyncio
 import contextlib
 import os
+import random
 import threading
 import time
 from collections.abc import Awaitable, Callable
@@ -26,6 +27,15 @@ NOTEBOOK_URL = "https://notebooklm.google.com/notebook/{id}"
 MAX_TITLE_LEN = 100
 _STUCK = {"PREPARING", "ERROR"}  # only these may ever be deleted by our own cleanup
 _USABLE = {"READY", "PROCESSING"}  # PREPARING = registered but bytes not yet accepted
+
+# Read-only calls (sources.list / notebooks.get) are idempotent, so a dropped connection is
+# retried INSIDE the adapter. Live (2026-11-15): on a 170+ source notebook a single list succeeds
+# only ~10-20 % of the time and takes 3-10 s, so 6 attempts (waits 1,2,4,8,15 s + jitter) give
+# ~60 % per call; the importer's own 8-attempt backoff around the whole step multiplies that.
+READ_ATTEMPTS = 6
+READ_BASE_DELAY = 1.0
+READ_MAX_DELAY = 15.0
+READ_DELAY_SCALE = 1.0  # tests set 0 so retries do not sleep
 
 
 def notebook_url(notebook_id: str) -> str:
@@ -149,6 +159,40 @@ class NotebookAdapter:
         self._pending_orphans: set[str] = set()
         # Optional sink for secret-free diagnostics (the importer points it at the per-job log).
         self.log_hook: Callable[[str], None] | None = None
+        # notebook id -> last full source list this adapter read (kept current incrementally by
+        # our own adds/deletes). One big list read per run instead of one per uploaded file.
+        self._src_cache: dict[str, list] = {}
+        # notebooks whose post-upload twin check failed or found nothing: skipped for the run
+        self._twin_off: set[str] = set()
+
+    # -- idempotent reads with their own retry ------------------------------
+    async def _read(self, what: str, fn, attempts: int = READ_ATTEMPTS):
+        """Run an idempotent read; retry network-class failures with a short backoff. Every
+        failure goes to the job log. The last error propagates unchanged (-> NETWORK_ERROR)."""
+        errs = (*net_errors(), OSError)
+        for i in range(attempts):
+            try:
+                return await fn()
+            except errs as exc:
+                final = i == attempts - 1
+                self._note(f"{what}: read attempt {i + 1}/{attempts} failed ({describe_exc(exc)})"
+                           f"{'' if final else ' - retrying'}")
+                if final:
+                    raise
+                delay = min(READ_MAX_DELAY, READ_BASE_DELAY * 2**i) * (1 + random.random() * 0.2)
+                await asyncio.sleep(delay * READ_DELAY_SCALE)
+        raise AssertionError("unreachable")
+
+    async def _list(self, client, notebook_id, attempts: int = READ_ATTEMPTS):
+        """Fresh sources.list with retry; also refreshes the cache."""
+        items = await self._read("sources.list", lambda: client.sources.list(notebook_id), attempts)
+        self._src_cache[notebook_id] = list(items)
+        return items
+
+    def _cache_drop(self, notebook_id, ids) -> None:
+        cached = self._src_cache.get(notebook_id)
+        if cached is not None:
+            self._src_cache[notebook_id] = [s for s in cached if s.id not in set(ids)]
 
     def _note(self, msg: str) -> None:
         hook = self.log_hook
@@ -263,7 +307,8 @@ class NotebookAdapter:
 
     def notebook_exists(self, notebook_id: str) -> bool:
         async def op(client):
-            return (await client.notebooks.get_or_none(notebook_id)) is not None
+            got = await self._read("notebooks.get", lambda: client.notebooks.get_or_none(notebook_id))
+            return got is not None
 
         return self._run(op, default="NETWORK_ERROR")
 
@@ -309,7 +354,7 @@ class NotebookAdapter:
                 from .chunked_upload import install_chunked_upload
 
                 install_chunked_upload(client)  # raises SDK_INCOMPATIBLE instead of degrading
-            before = await client.sources.list(notebook_id)
+            before = await self._before_list(client, notebook_id, names, owned_ids, taken_ids)
             before_ids = {s.id for s in before}
             # (1) leftovers we can PROVE are ours from earlier attempts
             await self._delete_owned(client, notebook_id, before, owned_ids)
@@ -320,6 +365,7 @@ class NotebookAdapter:
             try:
                 src = await client.sources.add_file(notebook_id, path, title=title, wait=False)
             except net_errors() as exc:
+                self._src_cache.pop(notebook_id, None)  # outcome unknown: re-read the cloud
                 cause = describe_exc(exc)
                 self._note(f"upload {path.name}: connection lost ({cause}); looking for what landed")
                 # Everything below is cleanup/diagnosis: a failure here must NEVER mask `exc`
@@ -334,7 +380,7 @@ class NotebookAdapter:
                 evidence = {getattr(exc, "source_id", None)} - {None}
                 listed = True
                 try:
-                    now = await client.sources.list(notebook_id)
+                    now = await self._list(client, notebook_id, 3)
                 except Exception as lexc:  # noqa: BLE001 - best effort
                     now, listed = [], False
                     self._note(f"upload {path.name}: sources.list failed ({describe_exc(lexc)})")
@@ -380,14 +426,41 @@ class NotebookAdapter:
                 ) from exc
             # Live: each upload leaves an extra stuck registration (same name) behind. It is ours
             # because it appeared during THIS call.
-            with contextlib.suppress(Exception):
-                after = await client.sources.list(notebook_id)
-                twins = {s.id for s in after if s.id not in before_ids and s.id != src.id
-                         and s.title in names}
-                await self._delete_owned(client, notebook_id, after, twins)
+            # Best effort, SINGLE attempt. Skipped for the rest of the run after one failure (huge
+            # notebooks) or after the first check that finds no twin; the end-of-run sweep covers
+            # stubs by exact name. It keeps running only while it keeps finding twins.
+            if notebook_id not in self._twin_off:
+                try:
+                    after = await self._list(client, notebook_id, 1)
+                except Exception as lexc:  # noqa: BLE001
+                    self._twin_off.add(notebook_id)
+                    self._note(f"upload {path.name}: twin check skipped for this run ({describe_exc(lexc)})")
+                else:
+                    twins = {s.id for s in after if s.id not in before_ids and s.id != src.id
+                             and s.title in names}
+                    if not twins:  # this server leaves none now: stop re-reading for the run
+                        self._twin_off.add(notebook_id)
+                    with contextlib.suppress(Exception):
+                        await self._delete_owned(client, notebook_id, after, twins)
+            elif all(hasattr(src, a) for a in ("id", "title", "status")):
+                self._src_cache.setdefault(notebook_id, []).append(src)
+            else:
+                self._src_cache.pop(notebook_id, None)
             return src.id
 
         return self._run(op, default="UPLOAD_FAILED", fresh=True)
+
+    async def _before_list(self, client, notebook_id, names, owned_ids, taken_ids):
+        """The pre-upload snapshot. Reuses this run's cached list (read once at the start, kept
+        current by our own adds/deletes) EXCEPT when freshness matters for safety: we may delete
+        owned stuck sources (their status must be current, READY is never deleted), or a not-taken
+        same-name source is cached as not usable (it may have become READY)."""
+        cached = self._src_cache.get(notebook_id)
+        if (cached is None or owned_ids
+                or any(s.id not in taken_ids and s.title in names and s.status.name not in _USABLE
+                       for s in cached)):
+            return await self._list(client, notebook_id)
+        return list(cached)
 
     async def _delete_owned(self, client, notebook_id, sources, owned_ids) -> tuple[list[str], list[str]]:
         """Delete stuck (PREPARING/ERROR) sources whose id is in `owned_ids`. Never touches
@@ -401,6 +474,7 @@ class NotebookAdapter:
             try:
                 await client.sources.delete(notebook_id, s.id)
                 deleted.append(s.id)
+                self._cache_drop(notebook_id, [s.id])
                 self._pending_orphans.discard(s.id)
             except Exception:  # noqa: BLE001 - best effort, but remember it
                 failed.append(s.id)
@@ -416,19 +490,18 @@ class NotebookAdapter:
         sdk_compat.require("cleanup_owned")
 
         async def op(client):
-            sources = await client.sources.list(notebook_id)
+            sources = await self._list(client, notebook_id)
             _, failed = await self._delete_owned(client, notebook_id, sources, ids)
             return failed
 
         return self._run(op, default="NETWORK_ERROR", fresh=True)
 
-    @staticmethod
-    async def _reconcile(client, notebook_id, names, known, window_sec):
+    async def _reconcile(self, client, notebook_id, names, known, window_sec):
         """Poll for a NEW source matching the filename/title; wait out PREPARING briefly."""
         deadline = time.monotonic() + window_sec
         found = None
         while True:
-            for s in await client.sources.list(notebook_id):
+            for s in await self._list(client, notebook_id, 3):
                 if s.id not in known and s.title in names and (
                     found is None or s.status.name in _USABLE
                 ):
@@ -443,7 +516,7 @@ class NotebookAdapter:
         async def op(client):
             return [
                 SourceInfo(s.id, s.title, s.status.name)
-                for s in await client.sources.list(notebook_id)
+                for s in await self._list(client, notebook_id)
             ]
 
         return self._run(op, default="NETWORK_ERROR")
@@ -457,13 +530,13 @@ class NotebookAdapter:
         sources this job recorded are renamed; nothing is ever deleted here."""
 
         async def op(client):
-            have = {s.id: s for s in await client.sources.list(notebook_id)}
+            have = {s.id: s for s in await self._list(client, notebook_id)}
             missing = sorted(i for i in titles if i not in have)
             for sid, want in titles.items():
                 if sid in have and have[sid].title != want:
                     with contextlib.suppress(Exception):  # cosmetic; reported via `untitled`
                         await client.sources.rename(notebook_id, sid, want)
-            now = {s.id: s for s in await client.sources.list(notebook_id)}
+            now = {s.id: s for s in await self._list(client, notebook_id)}
             untitled = sorted(i for i, want in titles.items() if i in now and now[i].title != want)
             return missing, untitled
 
@@ -484,12 +557,14 @@ class NotebookAdapter:
 
         async def op(client):
             deleted: list[str] = []
-            for s in await client.sources.list(notebook_id):
+            # the one full read of the run: its result also seeds the upload snapshot cache
+            for s in await self._list(client, notebook_id):
                 if s.id in keep or s.title not in names or s.status.name not in _STUCK:
                     continue
                 with contextlib.suppress(Exception):
                     await client.sources.delete(notebook_id, s.id)
                     deleted.append(s.id)
+                    self._cache_drop(notebook_id, [s.id])
             return deleted
 
         try:

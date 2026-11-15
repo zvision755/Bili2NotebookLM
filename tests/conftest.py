@@ -35,6 +35,14 @@ def no_network(request, monkeypatch):
     monkeypatch.setattr(socket.socket, "connect", guarded)
 
 
+@pytest.fixture(autouse=True)
+def no_read_retry_sleep(monkeypatch):
+    """Adapter read retries must not really sleep in unit tests."""
+    from bili2nb.notebook import adapter
+
+    monkeypatch.setattr(adapter, "READ_DELAY_SCALE", 0.0)
+
+
 import re as _re
 
 _ANSI = _re.compile(r"\x1b\[[0-9;]*[A-Za-z]")
