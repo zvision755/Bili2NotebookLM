@@ -152,6 +152,8 @@ Giving a URL / BV id directly is the same as `import`: download the audio, build
 
 ### Multi-part videos
 
+> **Recommendation: for videos with many parts (dozens or more), upload by hand.** Run `bili2nb convert <URL or BV id>`, then drag the files in the generated `<BV id>-upload` folder into the NotebookLM web page (see "Core: convert locally" below). In real use, the automatic upload of a 120-part video kept losing its connection once the notebook held 170+ sources and could not resume, while dragging the remaining files in by hand was fast and did not stall. The automatic upload (`bili2nb <URL>`) suits single videos or videos with few parts.
+
 ```bash
 bili2nb BV1xxxxxxxxx            # no part given: all parts of the video, ONE notebook
 bili2nb "BV1xxxxxxxxx?p=3"      # only P3 (p in the link wins over --part)

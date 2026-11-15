@@ -101,6 +101,7 @@ Bili2NotebookLM 一键安装（macOS，Apple 芯片 / Intel）  源码版本 @RE
 使用：bili2nb convert <B站链接或BV号>（核心功能，不需要登录 Google）：生成一个可直接拖进 NotebookLM、
   腾讯 ima 或其它知识库的文件夹，每个分 P 一个音频 + 一个 PDF；末尾两行是文件夹的路径和链接（按住 Cmd/Ctrl 点击可打开）。
   自动上传是可选的（需要登录 Google）：bili2nb <B站链接或BV号>
+  多 P 视频（几十集以上）建议用 convert 生成文件夹后自己拖进去：更快，也不会卡在中途。
 确认装的是哪一版：bili2nb --version（应显示 @REV@ 开头的提交号）
 文件数超过知识库的来源数量上限时：bili2nb prepare <B站链接或BV号>，把分 P 合并成更少的文件（同样不登录 Google）。
 卸载：sh install.sh --uninstall（不删工作目录和 Google 登录状态；会删掉安装器下载的 ffmpeg 文件夹）
@@ -131,6 +132,7 @@ Use:       bili2nb convert <Bilibili URL or BV id>   (the core feature, no Googl
            straight into NotebookLM, Tencent ima or any other knowledge base, one audio + one PDF per part; the last two
            lines name the folder (path and link; Cmd/Ctrl-click opens it).
            Automatic upload is optional (needs the Google sign-in): bili2nb <Bilibili URL or BV id>
+           Many-part videos (dozens of parts): run convert and drag the folder in yourself; faster, does not stall.
 Which build is installed: bili2nb --version (the commit shown should start with @REV@)
 Too many files for a source limit? bili2nb prepare <URL or BV id> merges parts into fewer files (also no Google sign-in).
 Uninstall: sh install.sh --uninstall   (keeps the work directory and your Google sign-in;
@@ -162,6 +164,7 @@ Bili2NotebookLM 一键安装（Linux，x86_64 / aarch64；未真实验证）  �
 使用：bili2nb convert <B站链接或BV号>（核心功能，不需要登录 Google）：生成一个可直接拖进 NotebookLM、
   腾讯 ima 或其它知识库的文件夹，每个分 P 一个音频 + 一个 PDF；末尾两行是文件夹的路径和链接（按住 Cmd/Ctrl 点击可打开）。
   自动上传是可选的（需要登录 Google）：bili2nb <B站链接或BV号>
+  多 P 视频（几十集以上）建议用 convert 生成文件夹后自己拖进去：更快，也不会卡在中途。
 确认装的是哪一版：bili2nb --version（应显示 @REV@ 开头的提交号）
 文件数超过知识库的来源数量上限时：bili2nb prepare <B站链接或BV号>，把分 P 合并成更少的文件（同样不登录 Google）。
 卸载：sh install.sh --uninstall（不删工作目录和 Google 登录状态）
@@ -182,6 +185,7 @@ Use:       bili2nb convert <Bilibili URL or BV id>   (the core feature, no Googl
            straight into NotebookLM, Tencent ima or any other knowledge base, one audio + one PDF per part; the last two
            lines name the folder (path and link; Cmd/Ctrl-click opens it).
            Automatic upload is optional (needs the Google sign-in): bili2nb <Bilibili URL or BV id>
+           Many-part videos (dozens of parts): run convert and drag the folder in yourself; faster, does not stall.
 Which build is installed: bili2nb --version (the commit shown should start with @REV@)
 Too many files for a source limit? bili2nb prepare <URL or BV id> merges parts into fewer files (also no Google sign-in).
 Uninstall: sh install.sh --uninstall   (keeps the work directory and your Google sign-in)
@@ -222,6 +226,7 @@ Bili2NotebookLM 一键安装（Windows 10/11 x64；ARM64 暂不支持）  源码
 使用：bili2nb convert <B站链接或BV号>（核心功能，不需要登录 Google）：生成一个可直接拖进 NotebookLM、
   腾讯 ima 或其它知识库的文件夹，每个分 P 一个音频 + 一个 PDF；末尾两行是文件夹的路径和链接（按住 Cmd/Ctrl 点击可打开）。
   自动上传是可选的（需要登录 Google）：bili2nb <B站链接或BV号>
+  多 P 视频（几十集以上）建议用 convert 生成文件夹后自己拖进去：更快，也不会卡在中途。
 确认装的是哪一版：bili2nb --version（应显示 @REV@ 开头的提交号）
 文件数超过知识库的来源数量上限时：bili2nb prepare <B站链接或BV号>，把分 P 合并成更少的文件（同样不登录 Google）。
 卸载：powershell -NoProfile -ExecutionPolicy Bypass -File .\install.ps1 -Uninstall（不删工作目录和 Google 登录状态）
@@ -249,6 +254,7 @@ Use:       bili2nb convert <Bilibili URL or BV id>   (the core feature, no Googl
            straight into NotebookLM, Tencent ima or any other knowledge base, one audio + one PDF per part; the last two
            lines name the folder (path and link; Cmd/Ctrl-click opens it).
            Automatic upload is optional (needs the Google sign-in): bili2nb <Bilibili URL or BV id>
+           Many-part videos (dozens of parts): run convert and drag the folder in yourself; faster, does not stall.
 Which build is installed: bili2nb --version (the commit shown should start with @REV@)
 Too many files for a source limit? bili2nb prepare <URL or BV id> merges parts into fewer files (also no Google sign-in).
 Uninstall: powershell -NoProfile -ExecutionPolicy Bypass -File .\install.ps1 -Uninstall   (keeps the work directory and your Google sign-in)

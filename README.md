@@ -152,6 +152,8 @@ bili2notebooklm --json --keep-files BV1VV4y1V7Pz                # 选项放前�
 
 ### 多 P 视频
 
+> **使用建议：分 P 很多的视频（几十集以上）推荐手动上传。** 先 `bili2nb convert <链接或BV号>`，再把生成的 `<BV号>-upload` 文件夹里的文件拖进 NotebookLM 网页（见下文「核心：本地转换」）。实际使用中，一个 120 个分 P 的视频自动上传到 170 多个来源后反复断线、无法续传，剩下的文件手动拖进去则又快又没有卡住。自动上传（`bili2nb <链接>`）更适合单个视频或分 P 较少的情况。
+
 ```bash
 bili2nb BV1xxxxxxxxx            # 没有指定 P：处理这个视频的全部分 P，只建 1 个笔记本
 bili2nb "BV1xxxxxxxxx?p=3"      # 只处理 P3（链接里的 p 优先于 --part）
