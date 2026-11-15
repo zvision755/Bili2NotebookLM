@@ -12,7 +12,7 @@ from typer.core import TyperGroup
 from bili2nb import config
 from bili2nb.bilibili.parser import normalize_input
 from bili2nb.errors import Bili2nbError
-from bili2nb.i18n import t
+from bili2nb.i18n import ZH, get_lang, t
 
 
 def ensure_utf8_streams() -> None:
@@ -53,6 +53,40 @@ class _DefaultImportGroup(TyperGroup):
         return super().parse_args(ctx, args)
 
 
+_JSON_HELP = t("只在 stdout 输出一个 JSON 对象。", "Single JSON object on stdout.")
+_URL_HELP = t("B站视频链接或 BV 号（bilibili.com 或 b23.tv）",
+              "Bilibili video URL or BV number (bilibili.com or b23.tv)")
+_FRAMES_HELP = t("关键帧模式。", "Keyframe mode.")
+_BROWSER_HELP = t("默认：自动使用本机已装的 Chrome / Edge；也可明确写 chrome / msedge；"
+                  "chromium 要下载约 170 MB（只在你指定时才下载）。",
+                  "Default: your installed Chrome / Edge (auto-detected). Or chrome / msedge explicitly; "
+                  "chromium downloads ~170 MB (only if you ask).")
+
+
+def _fold_long_cjk_help() -> None:
+    """Chinese has no spaces, so Rich sees a long help sentence as one huge word and, in a table cell, cuts it
+    with an ellipsis. Make Typer's help Text fold instead (wrap anywhere). Best effort: if Typer's internals
+    differ, help is merely wrapped less nicely, never broken."""
+    try:
+        from rich.text import Text
+        from typer import rich_utils
+
+        original = rich_utils._make_rich_text
+
+        def folding(*args, **kwargs):
+            res = original(*args, **kwargs)
+            if isinstance(res, Text):
+                res.overflow = "fold"
+            return res
+
+        rich_utils._make_rich_text = folding
+    except Exception:  # noqa: BLE001, S110
+        pass
+
+
+if get_lang() == ZH:
+    _fold_long_cjk_help()
+
 app = typer.Typer(
     cls=_DefaultImportGroup,
     help=t("B站视频 -> 音频 + 关键帧 PDF，可直接拖进 NotebookLM、腾讯 ima 等知识库。\n\n"
@@ -72,8 +106,8 @@ app = typer.Typer(
            "--part (8, 8-27, 1,3,5, 1-3,7)."),
     no_args_is_help=True,
 )
-auth_app = typer.Typer(help="NotebookLM authentication.", no_args_is_help=True)
-app.add_typer(auth_app, name="auth")
+auth_app = typer.Typer(help=t("NotebookLM 登录相关。", "NotebookLM authentication."), no_args_is_help=True)
+app.add_typer(auth_app, name="auth", short_help=t("NotebookLM 登录相关。", "NotebookLM authentication."))
 
 
 def _version_callback(value: bool) -> None:
@@ -199,16 +233,20 @@ def _with_login_offer(fn, as_json: bool):
         return fn()  # preflight runs before any download, so re-running is safe
 
 
-@app.command("setup")
+@app.command(
+    "setup",
+    short_help=t("首次设置：选择工作目录并登录 Google（只需一次）。",
+                 "First-time setup: work directory and Google sign-in (once)."),
+    help=t("首次设置：选择工作目录并登录 Google（只需一次）。",
+           "First-time setup: choose the work directory and log in to Google (once)."),
+)
 def setup(
-    work_dir: Path = typer.Option(None, "--work-dir", help="Work directory (skips the prompt)."),
-    browser: str = typer.Option(
-        None, help="Default: your installed Chrome / Edge (auto-detected). Or chrome / msedge explicitly; chromium downloads ~170 MB (only if you ask)."
-    ),
-    no_login: bool = typer.Option(False, "--no-login", help="Do not open the Google login."),
-    as_json: bool = typer.Option(False, "--json", help="Single JSON object on stdout."),
+    work_dir: Path = typer.Option(None, "--work-dir", help=t("工作目录（给出后不再询问）。",
+                                                            "Work directory (skips the prompt).")),
+    browser: str = typer.Option(None, help=_BROWSER_HELP),
+    no_login: bool = typer.Option(False, "--no-login", help=t("不打开 Google 登录。", "Do not open the Google login.")),
+    as_json: bool = typer.Option(False, "--json", help=_JSON_HELP),
 ):
-    """First-time setup: choose the work directory and log in to Google (once)."""
     try:
         res = _setup_flow(work_dir, browser, False if no_login else None, as_json)
     except Bili2nbError as e:
@@ -217,12 +255,18 @@ def setup(
         sys.stdout.write(json.dumps(res, ensure_ascii=False) + "\n")
 
 
-@app.command("doctor")
+@app.command(
+    "doctor",
+    short_help=t("检查本机环境（Python、ffmpeg、依赖、登录），不做任何改动。",
+                 "Check this computer (Python, ffmpeg, libraries, login). Changes nothing."),
+    help=t("检查本机：Python、ffmpeg、依赖库、工作目录、Google 登录。不做任何改动。",
+           "Check this computer: Python, ffmpeg, libraries, work dir, Google login. Changes nothing."),
+)
 def doctor_cmd(
-    online: bool = typer.Option(False, "--online", help="Also make one real, read-only NotebookLM call."),
-    as_json: bool = typer.Option(False, "--json", help="Single JSON object on stdout."),
+    online: bool = typer.Option(False, "--online", help=t("另外真实调用一次 NotebookLM（只读）。",
+                                                         "Also make one real, read-only NotebookLM call.")),
+    as_json: bool = typer.Option(False, "--json", help=_JSON_HELP),
 ):
-    """Check this computer: Python, ffmpeg, libraries, work dir, Google login. Changes nothing."""
     from bili2nb import doctor
 
     report = doctor.run_checks(online=online)
@@ -243,13 +287,14 @@ def doctor_cmd(
         raise typer.Exit(code)
 
 
-@auth_app.command("login")
-def auth_login(
-    browser: str = typer.Option(
-        None, help="Default: your installed Chrome / Edge (auto-detected). Or chrome / msedge explicitly; chromium downloads ~170 MB (only if you ask)."
-    ),
-):
-    """One-time interactive Google sign-in in a browser window (you sign in yourself)."""
+@auth_app.command(
+    "login",
+    short_help=t("一次性的 Google 登录（在浏览器窗口里由你自己登录）。",
+                 "One-time Google sign-in in a browser window (you sign in yourself)."),
+    help=t("一次性的 Google 登录：在浏览器窗口里由你自己登录。",
+           "One-time interactive Google sign-in in a browser window (you sign in yourself)."),
+)
+def auth_login(browser: str = typer.Option(None, help=_BROWSER_HELP)):
     try:
         _interactive_login(browser, interactive=_is_tty())
     except Bili2nbError as e:
@@ -257,9 +302,14 @@ def auth_login(
     typer.echo("Login finished. Verify with: bili2nb auth check", err=True)
 
 
-@auth_app.command("check")
-def auth_check(as_json: bool = typer.Option(False, "--json", help="Single JSON object on stdout.")):
-    """Verify the saved session by making a real (read-only) NotebookLM call."""
+@auth_app.command(
+    "check",
+    short_help=t("用一次真实的（只读）NotebookLM 调用检查已保存的登录。",
+                 "Verify the saved session with one real (read-only) NotebookLM call."),
+    help=t("用一次真实的（只读）NotebookLM 调用检查已保存的登录。",
+           "Verify the saved session by making a real (read-only) NotebookLM call."),
+)
+def auth_check(as_json: bool = typer.Option(False, "--json", help=_JSON_HELP)):
     from bili2nb.notebook.adapter import NotebookAdapter
 
     try:
@@ -272,10 +322,13 @@ def auth_check(as_json: bool = typer.Option(False, "--json", help="Single JSON o
         typer.echo(f"Auth OK (account has {n} notebooks).")
 
 
-_PART_HELP = (
+_PART_HELP = t(
+    "只处理多 P 视频的这些分 P：8、范围 8-27、列表 1,3,5，或两者混用 1-3,7。链接里的 ?p=N 优先。",
     "Only these parts (P) of a multi-part video: 8, a range 8-27, a list 1,3,5, or both 1-3,7. "
-    "A ?p=N in the URL wins."
-)
+    "A ?p=N in the URL wins.")
+_ALL_PARTS = t(" 默认：全部分 P。", " Default: ALL parts.")
+_OUTPUT_ROOT_HELP = t("输出根目录（默认：应用数据目录）。", "Output root dir (default: app data dir).")
+_AUDIO_ONLY_HELP = t("只要音频（等同于 --frames none）。", "Audio only (same as --frames none).")
 
 
 class Frames(str, Enum):
@@ -287,6 +340,8 @@ class Frames(str, Enum):
 
 @app.command(
     "convert",
+    short_help=t("本地转换（无需登录）：音频 + 关键帧 PDF，整理成可直接上传的文件夹。",
+                 "Convert locally (no login): audio + keyframe PDF in a ready-to-upload folder."),
     help=t("本地转换（核心功能，无需登录）：每个分 P 的音频 + 关键帧 PDF，并整理成一个可直接拖进 NotebookLM、"
            "腾讯 ima 或其它知识库的文件夹 <输出目录>/<BV号>-upload/（每个分 P 一个音频 + 一个 PDF，文件名自带分 P 序号和标题）。"
            "自动上传（import）是可选的；需要合并文件以满足来源数量上限时用 prepare。",
@@ -296,18 +351,18 @@ class Frames(str, Enum):
            "optional; use prepare to merge files to fit a source limit."),
 )
 def convert(
-    url: str = typer.Argument(..., help="Bilibili video URL or BV number (bilibili.com or b23.tv)"),
-    frames: Frames = typer.Option(Frames.auto, "--frames", help="Keyframe mode."),
-    output: Path = typer.Option(None, "--output", help="Output root dir (default: app data dir)."),
+    url: str = typer.Argument(..., help=_URL_HELP),
+    frames: Frames = typer.Option(Frames.auto, "--frames", help=_FRAMES_HELP),
+    output: Path = typer.Option(None, "--output", help=_OUTPUT_ROOT_HELP),
     part: str = typer.Option(
-        None, "--part", metavar="SPEC", help=_PART_HELP + " Default: ALL parts."
+        None, "--part", metavar="SPEC", help=_PART_HELP + _ALL_PARTS
     ),
-    audio_only: bool = typer.Option(False, "--audio-only", help="Audio only (same as --frames none)."),
+    audio_only: bool = typer.Option(False, "--audio-only", help=_AUDIO_ONLY_HELP),
     no_upload_folder: bool = typer.Option(
         False, "--no-upload-folder",
         help=t("不生成可直接上传的文件夹 <BV号>-upload（默认会生成）。",
                "Do not build the ready-to-upload folder <BV>-upload (built by default).")),
-    as_json: bool = typer.Option(False, "--json", help="Single JSON object on stdout."),
+    as_json: bool = typer.Option(False, "--json", help=_JSON_HELP),
 ):
     from bili2nb import uploadfolder as uf
     from bili2nb.batch import convert_parts
@@ -348,6 +403,8 @@ def convert(
 
 @app.command(
     "prepare",
+    short_help=t("无需登录：把分 P 合并到不超过来源上限，放进一个文件夹。",
+                 "No login: merge parts to fit a source limit, in one folder."),
     help=t("无需登录：把分 P 合并成不超过来源数量上限的文件，放进一个文件夹自己拖进 NotebookLM。"
            "分 P 不多、不需要合并时，直接用 convert 就有逐 P 的可上传文件夹。",
            "No login: merge parts into at most as many files as a source limit allows and put them in ONE folder "
@@ -355,20 +412,24 @@ def convert(
            "ready-to-upload folder."),
 )
 def prepare_cmd(
-    url: str = typer.Argument(..., help="Bilibili video URL or BV number (bilibili.com or b23.tv)"),
-    frames: Frames = typer.Option(Frames.auto, "--frames", help="Keyframe mode."),
-    output: Path = typer.Option(None, "--output", help="Output root dir (default: app data dir)."),
-    part: str = typer.Option(None, "--part", metavar="SPEC", help=_PART_HELP + " Default: ALL parts."),
-    audio_only: bool = typer.Option(False, "--audio-only", help="Audio only (same as --frames none)."),
+    url: str = typer.Argument(..., help=_URL_HELP),
+    frames: Frames = typer.Option(Frames.auto, "--frames", help=_FRAMES_HELP),
+    output: Path = typer.Option(None, "--output", help=_OUTPUT_ROOT_HELP),
+    part: str = typer.Option(None, "--part", metavar="SPEC", help=_PART_HELP + _ALL_PARTS),
+    audio_only: bool = typer.Option(False, "--audio-only", help=_AUDIO_ONLY_HELP),
     source_limit: str = typer.Option(
         None, "--source-limit", metavar="N",
-        help="Max number of files in the upload folder (default 50 = free NotebookLM account)."),
+        help=t("上传文件夹里最多放多少个文件（默认 50 = NotebookLM 免费账号）。",
+               "Max number of files in the upload folder (default 50 = free NotebookLM account).")),
     max_file_mb: str = typer.Option(
         None, "--max-file-mb", metavar="N",
-        help="Max size of one file in MB (default 190; NotebookLM's own limit is 200)."),
+        help=t("单个文件最大多少 MB（默认 190；NotebookLM 自己的上限是 200）。",
+               "Max size of one file in MB (default 190; NotebookLM's own limit is 200).")),
     merge_sources: bool = typer.Option(
-        False, "--merge-sources", help="Merge parts into as FEW files as the size limit allows."),
-    as_json: bool = typer.Option(False, "--json", help="Single JSON object on stdout."),
+        False, "--merge-sources",
+        help=t("尽量合并成最少的文件（受单文件大小上限限制）。",
+               "Merge parts into as FEW files as the size limit allows.")),
+    as_json: bool = typer.Option(False, "--json", help=_JSON_HELP),
 ):
     from bili2nb import prepare as prep
 
@@ -454,6 +515,8 @@ def _guard(fn, as_json: bool):
 
 @app.command(
     "import",
+    short_help=t("可选：自动新建 NotebookLM 笔记本并上传，等到 READY。",
+                 "Optional: create a NotebookLM notebook, upload and wait until READY."),
     help=t("可选：转换后自动新建 NotebookLM 笔记本并上传，等到 READY（需要先登录一次 Google）。"
            "只想要可直接上传的文件夹时用 convert（无需登录）；上传失败时也可以从 <BV号>-upload 文件夹手动上传。",
            "Optional: convert, then create a NEW NotebookLM notebook, upload and wait until READY (needs a one-time "
@@ -461,31 +524,37 @@ def _guard(fn, as_json: bool):
            "fails you can also upload by hand from the <BV>-upload folder."),
 )
 def import_(
-    url: str = typer.Argument(..., help="Bilibili video URL (bilibili.com or b23.tv)"),
-    frames: Frames = typer.Option(Frames.auto, "--frames", help="Keyframe mode."),
-    output: Path = typer.Option(None, "--output", help="Keep imported files under this dir."),
+    url: str = typer.Argument(..., help=_URL_HELP),
+    frames: Frames = typer.Option(Frames.auto, "--frames", help=_FRAMES_HELP),
+    output: Path = typer.Option(None, "--output", help=t("把导入的文件保留在这个目录下。", "Keep imported files under this dir.")),
     part: str = typer.Option(
-        None, "--part", metavar="SPEC", help=_PART_HELP + " Default: ALL parts, one notebook."
+        None, "--part", metavar="SPEC", help=_PART_HELP + t(" 默认：全部分 P，放进同一个笔记本。", " Default: ALL parts, one notebook.")
     ),
-    audio_only: bool = typer.Option(False, "--audio-only", help="Audio source only (no PDF)."),
-    keep_files: bool = typer.Option(False, "--keep-files", help="Keep local audio/PDF after success."),
+    audio_only: bool = typer.Option(False, "--audio-only", help=t("只作为音频来源（不要 PDF）。", "Audio source only (no PDF).")),
+    keep_files: bool = typer.Option(False, "--keep-files", help=t("成功后保留本地音频和 PDF。", "Keep local audio/PDF after success.")),
     force_new: bool = typer.Option(
-        False, "--force-new", help="Create another notebook for this video (exactly one, with the full part set)."
+        False, "--force-new", help=t("为这个视频再建一个笔记本（恰好一个，包含完整的分 P）。",
+               "Create another notebook for this video (exactly one, with the full part set).")
     ),
     merge_sources: bool = typer.Option(
         False, "--merge-sources",
-        help="Multi-part only: merge consecutive parts into the FEWEST sources (audio and PDF each in "
-        "groups of <=190 MiB) even if the account's source limit would allow one source per part. "
-        "Default: one source per part, merged only when over the limit. Does not change the job key: "
-        "an existing import of the same selection is reused; add --force-new to redo it merged.",
+        help=t("仅多 P：把相邻分 P 合并成尽量少的来源（音频和 PDF 各按每组不超过 190 MiB 合并），"
+               "即使账号的来源上限允许每个分 P 一个来源。默认：每个分 P 一个来源，超出上限才合并。"
+               "不改变任务标识：同一选择的已有导入会被复用；要重新合并导入请加 --force-new。",
+               "Multi-part only: merge consecutive parts into the FEWEST sources (audio and PDF each in "
+               "groups of <=190 MiB) even if the account's source limit would allow one source per part. "
+               "Default: one source per part, merged only when over the limit. Does not change the job key: "
+               "an existing import of the same selection is reused; add --force-new to redo it merged."),
     ),
     source_limit: str = typer.Option(
         None, "--source-limit", metavar="N",
-        help="Testing aid: plan as if the account allowed at most N sources per notebook (N >= 2), e.g. "
-        "--source-limit 50 to rehearse a free account's limit when merging parts. Only ever stricter than "
-        "the real limit; does not change the job key (an existing import of the same selection is reused).",
+        help=t("测试用：按账号每个笔记本最多 N 个来源（N >= 2）来规划，例如 --source-limit 50 可预演免费账号"
+               "合并分 P 的情形。只会比真实上限更严格；不改变任务标识（同一选择的已有导入会被复用）。",
+               "Testing aid: plan as if the account allowed at most N sources per notebook (N >= 2), e.g. "
+               "--source-limit 50 to rehearse a free account's limit when merging parts. Only ever stricter than "
+               "the real limit; does not change the job key (an existing import of the same selection is reused)."),
     ),
-    as_json: bool = typer.Option(False, "--json", help="Single JSON object on stdout."),
+    as_json: bool = typer.Option(False, "--json", help=_JSON_HELP),
 ):
     _require_tools_first(as_json)
     _ensure_setup(sys.stdin.isatty() and sys.stdout.isatty() and not as_json)
@@ -500,10 +569,16 @@ def import_(
     _emit(_guard(go, as_json), as_json)
 
 
-@app.command("status")
-def status(job_id: str = typer.Argument(..., help="Job id"),
-           as_json: bool = typer.Option(False, "--json", help="Single JSON object on stdout.")):
-    """Show the persisted result of a job."""
+_JOB_ID_HELP = t("任务 ID", "Job id")
+
+
+@app.command(
+    "status",
+    short_help=t("显示任务已保存的结果。", "Show the persisted result of a job."),
+    help=t("显示任务已保存的结果。", "Show the persisted result of a job."),
+)
+def status(job_id: str = typer.Argument(..., help=_JOB_ID_HELP),
+           as_json: bool = typer.Option(False, "--json", help=_JSON_HELP)):
     from bili2nb.importer import job_to_dict
     from bili2nb.jobs.db import JobStore
 
@@ -516,18 +591,26 @@ def status(job_id: str = typer.Argument(..., help="Job id"),
     _emit(res, as_json)
 
 
-@app.command("retry")
-def retry(job_id: str = typer.Argument(..., help="Job id"),
-          as_json: bool = typer.Option(False, "--json", help="Single JSON object on stdout.")):
-    """Resume a failed/interrupted job from its last checkpoint (no duplicate notebook/sources)."""
+@app.command(
+    "retry",
+    short_help=t("从上一个检查点继续失败或中断的任务。", "Resume a failed/interrupted job from its last checkpoint."),
+    help=t("从上一个检查点继续失败或中断的任务（不会重复创建笔记本或来源）。",
+           "Resume a failed/interrupted job from its last checkpoint (no duplicate notebook/sources)."),
+)
+def retry(job_id: str = typer.Argument(..., help=_JOB_ID_HELP),
+          as_json: bool = typer.Option(False, "--json", help=_JSON_HELP)):
     _require_tools_first(as_json)
     _emit(_guard(lambda: _make_importer().retry(job_id), as_json), as_json)
 
 
-@app.command("jobs")
-def jobs(limit: int = typer.Option(20, "--limit", min=1, help="Max jobs to show."),
-         as_json: bool = typer.Option(False, "--json", help="Single JSON array on stdout.")):
-    """List local job history (newest first)."""
+@app.command(
+    "jobs",
+    short_help=t("列出本地任务历史（最新的在前）。", "List local job history (newest first)."),
+    help=t("列出本地任务历史（最新的在前）。", "List local job history (newest first)."),
+)
+def jobs(limit: int = typer.Option(20, "--limit", min=1, help=t("最多显示多少个任务。", "Max jobs to show.")),
+         as_json: bool = typer.Option(False, "--json", help=t("只在 stdout 输出一个 JSON 数组。",
+                                                              "Single JSON array on stdout."))):
     from bili2nb.importer import job_to_dict
     rows = _make_store().list(limit)
     if as_json:
@@ -540,18 +623,36 @@ def jobs(limit: int = typer.Option(20, "--limit", min=1, help="Max jobs to show.
                    f"{(j.video_title or '')[:40]}")
 
 
-@app.command("clean")
+@app.command(
+    "clean",
+    short_help=t("清理已完成或已放弃的导入任务留下的本地文件（默认只预览）。",
+                 "Free leftover local files of finished/abandoned import jobs (preview unless --yes)."),
+    help=t("清理已完成或已放弃的导入任务留下的本地文件（默认只预览，加 --yes 才真正删除）。\n\n"
+           "会列出被更新任务取代的失败/中断任务，以及文件还留在磁盘上的已完成任务。不会动正在运行的任务、"
+           "最新的失败任务（retry 要用它；除非你直接写出它的任务 ID），也不会动用 --keep-files / --output "
+           "保留的文件。<BV号>-upload 文件夹里来自被清理分 P 的文件也会一并删除"
+           "（只限 bili2nb 自己生成的，你放进去的文件不会动）。",
+           "Free leftover local files of finished/abandoned import jobs (preview unless --yes).\n\n"
+           "Lists failed/interrupted jobs that a newer job replaced, and completed jobs whose files are still on "
+           "disk. Never touches running jobs, the newest failed job (`retry` needs it) unless you name its id, "
+           "or anything kept via --keep-files / --output. The flat <BV>-upload folder's files that came from the "
+           "removed parts go too (only files bili2nb wrote there; your own files in it are never touched)."),
+)
 def clean(
-    job_id: str = typer.Argument(None, help="Only this job (also allows the newest failed job; see --help)."),
-    yes: bool = typer.Option(False, "--yes", help="Really delete. Default: only list (dry run)."),
-    as_json: bool = typer.Option(False, "--json", help="Single JSON object on stdout."),
+    job_id: str = typer.Argument(None, help=t("只清理这个任务（也允许清理最新的失败任务；见本帮助的说明）。",
+                                              "Only this job (also allows the newest failed job; see --help).")),
+    yes: bool = typer.Option(False, "--yes", help=t("真正删除。默认只列出（预览）。",
+                                                   "Really delete. Default: only list (preview).")),
+    dry_run: bool = typer.Option(False, "--dry-run", help=t("只预览、不删除（这就是默认行为；不能与 --yes 同用）。",
+                                                           "Preview only, delete nothing (this is the default; "
+                                                           "cannot be combined with --yes).")),
+    as_json: bool = typer.Option(False, "--json", help=_JSON_HELP),
 ):
-    """Free leftover local files of finished/abandoned import jobs (dry run unless --yes).
-
-    Lists failed/interrupted jobs that a newer job replaced, and completed jobs whose files are still on
-    disk. Never touches running jobs, the newest failed job (`retry` needs it) unless you name its id,
-    or anything kept via --keep-files / --output. The flat <BV>-upload folder's files that came from the removed
-    parts go too (only files bili2nb wrote there; your own files in it are never touched)."""
+    if dry_run and yes:
+        raise typer.BadParameter(
+            t("--dry-run 只预览、不删除，--yes 才真正删除，两者不能同时使用；没有删除任何东西。",
+              "--dry-run only previews and --yes really deletes, so they cannot be combined; nothing was deleted."),
+            param_hint="'--dry-run' / '--yes'")
     from bili2nb import cleanup as cl
     from bili2nb.config import default_output_root
     from bili2nb.importer import human_bytes

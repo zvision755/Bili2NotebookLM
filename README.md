@@ -237,7 +237,7 @@ bili2notebooklm convert BV1VV4y1V7Pz --output ./out      # 缓存：./out/<BV号
 - 每个分 P 一个音频 `P113 分P标题.m4a`，有关键帧 PDF 的再加一个 `P113 分P标题.pdf`；**不合并**，序号补零（至少 3 位）所以按文件名排序就是播放顺序；单 P 视频同样适用。
 - 里面是真实文件（硬链接，不行就复制；不是符号链接），删掉任何一边都不会影响另一边。
 - **累计**：包含这个 BV 号下目前缓存里转换成功的**所有**分 P，不只是本次选的。先 `--part 1-50` 再 `--part 51-120`，文件夹里就是全部 120 个。
-- 再次运行只会替换**它自己生成的**文件（记录在隐藏的 `.bili2nb-upload.json`）；你放进去的其他文件不会被删除或覆盖，重名时新文件会加 ` (2)`。如果里面是 `prepare` 合并出来的一套，`convert` 会把它换成逐 P 的一套；之后再运行 `prepare` 又会换成它规划的那套。
+- 再次运行只会替换**它自己生成的**文件（记录在隐藏的 `.bili2nb-upload.json`；Windows 上它带“隐藏”属性，默认看不到）；你放进去的其他文件不会被删除或覆盖，重名时新文件会加 ` (2)`。拖进知识库时选中里面的音频和 PDF 即可，`.bili2nb-upload.json` 只是 bili2nb 自己的记录，不用上传。如果里面是 `prepare` 合并出来的一套，`convert` 会把它换成逐 P 的一套；之后再运行 `prepare` 又会换成它规划的那套。
 - 生成这个文件夹出错只会给一条警告，`convert` 仍然成功（退出码 0），缓存完好。不想要它：加 `--no-upload-folder`。`--json` 里多了 `upload_dir`、`upload_dir_url`、`upload_files`（文件名、路径、大小）等字段，原有字段不变。
 
 `import` 也会在本地转换完成后、上传之前生成同一个文件夹（只在日志里提一次路径）；上传失败时，错误提示会告诉你可以直接从这个文件夹手动上传。导入成功并自动清理本地文件时，文件夹里对应的文件也会一起清掉（见下文「本地文件会被怎么处理」）。
@@ -319,6 +319,7 @@ BILI2NB_LANG=en bili2nb doctor        # 只这一条命令强制英文（Windows
 
 ```bash
 bili2notebooklm clean               # 只列出（预览），不删除
+bili2notebooklm clean --dry-run     # 同上，明确写出“只预览”（不能和 --yes 同用，否则报错且不删除）
 bili2notebooklm clean --yes         # 真正删除上面列出的
 bili2notebooklm clean <job_id> --yes   # 只清这个任务（唯一能清"最新失败任务"的方式）
 bili2notebooklm clean --json        # 机器可读（stdout 只有一个 JSON）

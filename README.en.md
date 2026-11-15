@@ -237,7 +237,7 @@ bili2notebooklm convert BV1VV4y1V7Pz --output ./out      # cache: ./out/<BV id>/
 - One audio `P113 Part title.m4a` per part, plus `P113 Part title.pdf` when the part has a keyframe PDF; **never merged**, numbers are zero-padded (at least 3 digits) so sorting by name is playback order; single-part videos work the same way.
 - Real files (hardlinks, copies when links are not possible; never symlinks), so deleting either side never damages the other.
 - **Cumulative**: it lists every part of this BV that is currently converted OK in the cache, not just the ones you selected this time. `--part 1-50` followed by `--part 51-120` leaves all 120 in the folder.
-- A rerun replaces only the files **it created itself** (listed in a hidden `.bili2nb-upload.json`); anything else you put there is never removed or overwritten (a name clash gets a ` (2)` suffix). If the folder holds a merged set written by `prepare`, `convert` replaces it with the per-part set; running `prepare` afterwards replaces that with its planned set.
+- A rerun replaces only the files **it created itself** (listed in a hidden `.bili2nb-upload.json`, which also carries the Hidden attribute on Windows so Explorer does not show it by default); when you drag files into a knowledge base just select the audio and PDF files: `.bili2nb-upload.json` is bili2nb's own record and is not meant for upload. Anything else you put there is never removed or overwritten (a name clash gets a ` (2)` suffix). If the folder holds a merged set written by `prepare`, `convert` replaces it with the per-part set; running `prepare` afterwards replaces that with its planned set.
 - A problem building this folder is only a warning: `convert` still succeeds (exit code 0) and the cache is intact. To skip it add `--no-upload-folder`. `--json` gains `upload_dir`, `upload_dir_url` and `upload_files` (name, path, size); the existing fields are unchanged.
 
 After the local convert stage and before any upload, `import` builds the same folder (its path is mentioned once in the log); if the upload fails, the error tells you the files can be uploaded by hand from that folder. When a successful import cleans its local files, the matching files in the folder go too (see "What happens to local files" below).
@@ -319,6 +319,7 @@ After a successful `import`, the local audio / keyframe PDF are no longer needed
 
 ```bash
 bili2notebooklm clean               # only list (preview), delete nothing
+bili2notebooklm clean --dry-run     # same, spelled out (cannot be combined with --yes: that is an error and nothing is deleted)
 bili2notebooklm clean --yes         # really delete what was listed
 bili2notebooklm clean <job_id> --yes   # only this job (the only way to clean "the newest failed job")
 bili2notebooklm clean --json        # machine-readable (stdout is a single JSON document)

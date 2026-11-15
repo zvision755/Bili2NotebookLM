@@ -645,3 +645,40 @@ SceneDetect 失败 → 回退定时取帧并写 warning（单元测试覆盖）�
 | 真实运行 2（多 P，累计） | `bili2nb convert BV1z3NY66EY1 --part 8-9 --output <临时>`，再 `--part 10` | 第一次文件夹 4 个文件；第二次 6 个：`P008/P009/P010 ….m4a` 与 `….pdf`，每个都与对应缓存文件 inode 相同（链接数 2）；缓存里 `P008_…`、`P009_…`、`P010_…` 三个子目录原样保留；两次的最后几行都是计数、路径、`file://` 链接；测完已删除临时目录 |
 
 未验证：**没有在 Windows / Linux 上运行**（文件名安全性、硬链接回退只靠单元测试和 macOS 的等价路径）；**没有把文件夹真正拖进 NotebookLM 或腾讯 ima**，所以这些文件名/数量/大小是否被它们接受、逐 P 文件数超过来源上限时（120 个分 P = 240 个文件）账号层面的限制，都没有验证（超过上限用 `prepare`）；`import` 的新增建文件夹步骤和失败提示只用假的 NotebookLM 对象测过，**没有对真实 NotebookLM 运行 `import` / `retry` / `auth`**，没有碰 Google 账号，没有读 `~/.notebooklm`；OSC 8 链接只测了字符串，没有在真实终端里点击；硬链接的已知取舍同 `prepare`：用其他程序**原地改写**文件内容会同时改掉缓存里的那份（删除、重命名、移动不受影响）。本记录写在提交之后用 `scripts/make_release.sh` 重新生成 `release/` 之前，其中的构建标记提交号是最后那个提交。
+
+
+## Windows 实测后的三处小修：隐藏清单、中文 `--help`、`clean --dry-run`（2026-11-15）
+
+背景：构建 `1bbba39` 在真实 Windows 11 PC（PowerShell 5.1、zh-CN）上安装并测试，功能全部通过，但发现三处毛边。只修这三处，不改任何默认行为。
+
+改动：
+- **清单在 Windows 上隐藏**：`src/bili2nb/uploadfolder.py` 新增 `set_hidden(path, hidden, *, api=None)`（仅标准库 `ctypes` 调 `kernel32.Get/SetFileAttributesW`，只改 `FILE_ATTRIBUTE_HIDDEN` 位，其它属性位保留；非 Windows、取不到 API、任何失败都只返回 `False`，从不抛错、不让运行失败）。清单每次运行都会重写，而 Windows 上对已有隐藏文件 `open(..., "w")` 会 `PermissionError`，所以写入路径是：先写临时文件 → 先清掉旧清单的隐藏位 → `os.replace` → 重新隐藏；旧版本生成、没有隐藏位的文件夹，下次运行也会被隐藏。`clean` 读取、局部重写、删除清单都走同一条路径。macOS / Linux 行为不变（仍只是文件名以点开头）。README 一行说明：拖文件时选音频和 PDF 即可，`.bili2nb-upload.json` 不用上传（没有加进 `convert` 的结尾摘要和安装说明，免得每次运行多一行）。
+- **`--help` 中英文完整**：每个命令（含 `auth`）都有显式的 `short_help`（Click 默认会把完整说明截到约 45 字符），命令说明、所有选项和参数的 help 都用 `t("中文", "English")` 写成双语（此前 `setup`、`doctor`、`auth`、`status`、`retry`、`jobs`、`clean` 的说明与大部分选项 help 只有英文）。中文里长句没有空格，Rich 在表格单元格里把它当成一个超长"词"并用 "…" 截断（`convert` 的摘要、`--no-upload-folder` 的 help 就是这样）；现在中文模式下让 Typer 的帮助文本 `overflow="fold"`（`cli._fold_long_cjk_help`，只包一层 `typer.rich_utils._make_rich_text`，失败时静默不生效，只是换行不那么好看）。仍是英文的只有 Typer / Click 自己生成的文字：`Usage:`、`Options` / `Arguments` / `Commands` 面板标题、`--install-completion` / `--show-completion` / `--help` 的说明、`[default: …]`、`[required]`。
+- **`clean --dry-run`**：新增显式"只预览"开关，行为与默认完全相同（`--json` 输出逐字节一致，`dry_run: true`）。与 `--yes` 同用时**拒绝**：退出码 2（Click 的用法错误），双语提示"两者不能同时使用；没有删除任何东西"，什么都不删。选择拒绝而不是"让 dry-run 赢"，是因为后者会让输入了 `--yes` 的人以为已经删了。`--help`、`README.md`、`README.en.md` 已同步。
+
+已验证（macOS，本机）：
+
+| 项目 | 做法 | 结果 |
+|---|---|---|
+| 隐藏属性（假 API） | `test_upload_folder.py` 新增 7 个：`FakeWinAttrs` 假 `Get/SetFileAttributesW`，并让 `os.replace` 在目标带隐藏位时抛 `PermissionError`（模拟 Windows）：`set_hidden` 只改隐藏位、不写 0、失败不抛；`convert`、`prepare` 后清单被隐藏；重跑能重写已隐藏的清单；旧版（可见）清单被补上隐藏位；`clean` 局部重写 / 全部删除 / 删文件夹都可用；API 本身报错时 `convert` 仍成功。去掉"先清隐藏位"这一步再跑，2 个测试按预期失败（确认测试真的抓得到这个陷阱） | 通过 |
+| `--help` 走查 | 新增 `tests/unit/test_help_i18n.py`：每种语言各开一个新进程（文案在导入时确定），遍历所有命令（含 `auth login` / `auth check`）：每个都有显式摘要、摘要不以 "…" / "..." 结尾、中文模式摘要与 help 含汉字、英文模式不含；所有选项/参数 help 非空且语言正确（Typer 自己生成的 `--help` / 补全选项除外）；在 `COLUMNS=80` 和 `70` 下渲染每个 `--help`，输出里不能有 "…" | 通过（10 个）；修改前同一份测试 6 个失败 |
+| `clean --dry-run` | `test_cleanup.py` 新增 4 个：与默认的 `--json` 和文本输出一致、不删文件也不标记 `files_cleaned`；`--dry-run --yes` 与 `--yes --dry-run` 都退出码 2、不删除；英文模式下提示是英文 | 通过 |
+| 真实运行 | `BILI2NB_HOME`、`--output` 在临时目录：`bili2nb convert BV1VV4y1V7Pz --audio-only` 两次（第二次重写清单）；`bili2nb clean --dry-run`、`clean --dry-run --yes`（中英文） | exit 0 / 0；`clean --dry-run` 输出"没有可清理的本地文件。"；组合时 exit 2 且提示清楚 |
+| 全量 | `uv run pytest -q`；`uv run ruff check` | `990 passed, 13 skipped`；`All checks passed!` |
+
+`--help` 前后对比（`COLUMNS=80`，节选；完整命令列表见 `bili2nb --help`）：
+
+```
+修改前 zh：convert  本地转换（核心功能，无需登录）：每个分 P 的音频 + 关键帧 PDF，…（多行，中间一处被 "…" 截断）
+           setup    First-time setup: choose the work directory and log in to Google (once).   ← 中文模式里是英文
+           --no-upload-folder  不生成可直接上传的文件 … <BV号>-upload（默认会生…            ← 被截断
+修改后 zh：convert  本地转换（无需登录）：音频 + 关键帧 PDF，整理成可直接上传的文件夹。
+           setup    首次设置：选择工作目录并登录 Google（只需一次）。
+           --no-upload-folder  不生成可直接上传的文件夹 <BV号>-upload（默认会生成）。（折行完整）
+修改后 en：convert  Convert locally (no login): audio + keyframe PDF in a ready-to-upload folder.
+```
+
+**未验证**：
+- **没有在真实 Windows 上验证**：`FILE_ATTRIBUTE_HIDDEN` 是否真的被设上、资源管理器默认是否看不到该文件、"替换已隐藏文件"在真实 NTFS 上的行为（假 API 只模拟了我们已知的规则）、`ctypes` 调 `kernel32` 的签名在 Windows 上是否按预期工作。
+- **没有在真实 Windows 控制台**（PowerShell 5.1 / Windows Terminal / cmd）上看 `--help`：中文宽字符折行、字体和代码页下的显示只在 macOS 终端和 Rich 的宽度计算下验证过；窗口窄到 60 列以下时 Typer 自己会截断选项名那一列（如 `--no-upload-folder`），不是帮助文字，没有处理。
+- 其它命令的运行时输出（如 `auth login` 结束时的 "Login finished…"、`auth check` 的 "Auth OK…"、`jobs` 的 "(no jobs yet)"）在中文模式下仍是英文，不在这次范围内。

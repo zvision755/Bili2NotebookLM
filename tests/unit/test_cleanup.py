@@ -292,6 +292,36 @@ def test_clean_dry_run_lists_only_safe_candidates_and_deletes_nothing(cenv):
     assert old in text and done in text and latest not in text and "预览" in text
 
 
+def test_clean_dry_run_flag_is_the_same_preview_as_the_default(cenv):
+    old, d_old = add_job(cenv, "A", status=FAILED, superseded=True)
+    done, d_done = add_job(cenv, "D", status=COMPLETED)
+    default = invoke("--json")
+    flagged = invoke("--dry-run", "--json")
+    assert flagged.exit_code == 0, flagged.output
+    assert json.loads(flagged.stdout) == json.loads(default.stdout)
+    assert json.loads(flagged.stdout)["dry_run"] is True
+    assert invoke("--dry-run").output == invoke().output  # text mode too
+    assert d_old.is_dir() and d_done.is_dir()  # nothing was deleted
+    store = JobStore(cenv / "home" / "jobs.sqlite")
+    assert not store.get(old).files_cleaned and not store.get(done).files_cleaned
+
+
+@pytest.mark.parametrize("args", [("--dry-run", "--yes"), ("--yes", "--dry-run")])
+def test_clean_refuses_dry_run_together_with_yes_and_deletes_nothing(cenv, args):
+    old, d_old = add_job(cenv, "A", status=FAILED, superseded=True)
+    r = invoke(*args)
+    assert r.exit_code == 2  # a usage error, like any other bad option combination
+    assert "--dry-run" in r.output and "--yes" in r.output and "没有删除任何东西" in r.output
+    assert d_old.is_dir() and not JobStore(cenv / "home" / "jobs.sqlite").get(old).files_cleaned
+
+
+def test_clean_refusal_is_english_in_english_mode(cenv, monkeypatch):
+    monkeypatch.setenv("BILI2NB_LANG", "en")
+    add_job(cenv, "A", status=FAILED, superseded=True)
+    r = invoke("--dry-run", "--yes")
+    assert r.exit_code == 2 and "nothing was deleted" in r.output and "没有" not in r.output
+
+
 def test_clean_yes_deletes_candidates_and_marks_files_cleaned(cenv):
     old, d_old = add_job(cenv, "A", status=FAILED, superseded=True)
     latest, d_latest = add_job(cenv, "B", status=FAILED)
