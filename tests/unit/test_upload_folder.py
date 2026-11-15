@@ -468,3 +468,107 @@ def test_module_never_imports_notebook_code():
     out = subprocess.run([sys.executable, "-I", "-c", code], check=False, capture_output=True, text=True,
                          env={**os.environ, "PYTHONPATH": str(Path(uf.__file__).parents[1])})
     assert out.stdout.strip() == "[]", out.stdout + out.stderr
+
+
+# ----------------------------------------------------------- the manifest is hidden on Windows (fake attribute API)
+class FakeWinAttrs:
+    """Stands in for kernel32 Get/SetFileAttributesW, and for the Windows rule that REPLACING an existing
+    hidden file fails (opening one for writing raises PermissionError there)."""
+
+    HIDDEN, ARCHIVE, INVALID = 0x2, 0x20, 0xFFFFFFFF
+
+    def __init__(self, monkeypatch, *, broken=False):
+        self.attrs: dict[str, int] = {}
+        self.broken = broken
+        self.calls = 0
+        real_replace = os.replace
+
+        def strict_replace(src, dst, *a, **k):
+            if self.attrs.get(str(dst), 0) & self.HIDDEN:
+                raise PermissionError(13, "Access is denied (hidden destination)", str(dst))
+            real_replace(src, dst, *a, **k)
+            self.attrs[str(dst)] = self.attrs.pop(str(src), self.ARCHIVE)
+
+        monkeypatch.setattr(uf.os, "replace", strict_replace)
+        monkeypatch.setattr(uf, "_file_attrs", lambda: (self.get, self.set))
+
+    def get(self, p):
+        self.calls += 1
+        if self.broken:
+            raise OSError("boom")
+        return self.attrs.get(str(p), self.ARCHIVE) if os.path.exists(p) else self.INVALID
+
+    def set(self, p, value):
+        if self.broken:
+            raise OSError("boom")
+        self.attrs[str(p)] = value
+        return True
+
+    def hidden(self, path) -> bool:
+        return bool(self.attrs.get(str(path), 0) & self.HIDDEN)
+
+
+def test_set_hidden_sets_and_clears_only_the_hidden_bit(tmp_path):
+    f = tmp_path / "x.json"
+    f.write_text("{}")
+    attrs = {str(f): 0x20}
+    api = (lambda p: attrs[p], lambda p, v: attrs.__setitem__(p, v) or True)
+    assert uf.set_hidden(f, True, api=api) is True and attrs[str(f)] == 0x22
+    assert uf.set_hidden(f, False, api=api) is True and attrs[str(f)] == 0x20
+    attrs[str(f)] = 0x2  # nothing but HIDDEN: clearing must not write 0 (not a valid attribute value)
+    assert uf.set_hidden(f, False, api=api) and attrs[str(f)] == 0x80
+
+
+def test_set_hidden_is_best_effort_and_a_noop_off_windows(tmp_path):
+    f = tmp_path / "x.json"
+    f.write_text("{}")
+
+    def boom(*_):
+        raise OSError("nope")
+
+    assert uf.set_hidden(f, True, api=(boom, boom)) is False
+    assert uf.set_hidden(f, True, api=(lambda p: 0xFFFFFFFF, boom)) is False  # INVALID_FILE_ATTRIBUTES
+    assert uf.set_hidden(tmp_path / "missing", True, api=(lambda p: 0xFFFFFFFF, boom)) is False
+    if os.name != "nt":
+        assert uf.set_hidden(f, True) is False  # no kernel32: nothing happens, nothing raises
+
+
+def test_convert_hides_the_manifest_and_a_rerun_can_rewrite_the_hidden_file(fake, monkeypatch):
+    win = FakeWinAttrs(monkeypatch)
+    convert(fake, "--part", "1")
+    manifest = fake.up / uf.UPLOAD_MANIFEST
+    assert win.hidden(manifest)
+    convert(fake, "--part", "2")  # rewrites an existing HIDDEN manifest: the strict replace must not trip
+    assert win.hidden(manifest) and len(uf.read_ours(fake.up)) == 4
+
+
+def test_a_folder_made_by_the_old_build_gets_its_unhidden_manifest_hidden(fake, monkeypatch):
+    convert(fake, "--part", "1")  # no attribute API here: the manifest is a plain, visible file
+    win = FakeWinAttrs(monkeypatch)
+    assert not win.hidden(fake.up / uf.UPLOAD_MANIFEST)
+    convert(fake, "--part", "1")
+    assert win.hidden(fake.up / uf.UPLOAD_MANIFEST)
+
+
+def test_prepare_hides_the_manifest_too(fake, fake_merge, monkeypatch):
+    win = FakeWinAttrs(monkeypatch)
+    _prepare(fake, source_limit=4)
+    assert win.hidden(fake.up / uf.UPLOAD_MANIFEST)
+
+
+def test_clean_still_reads_rewrites_and_deletes_a_hidden_manifest(fake, fake_merge, monkeypatch):
+    win = FakeWinAttrs(monkeypatch)
+    convert(fake)
+    manifest = fake.up / uf.UPLOAD_MANIFEST
+    assert win.hidden(manifest)
+    assert uf.remove_entries(fake.up, fake.out, parts={1, 2}) == 4  # partial: rewrites the hidden manifest
+    assert win.hidden(manifest) and len(uf.read_ours(fake.up)) == 8
+    assert uf.remove_entries(fake.up, fake.out, parts=None) == 8  # full: deletes it and the folder
+    assert not fake.up.exists()
+
+
+def test_a_broken_attribute_api_never_fails_convert(fake, monkeypatch):
+    FakeWinAttrs(monkeypatch, broken=True)
+    r = convert(fake, "--part", "1")
+    assert "warning" not in r.output.lower() and (fake.up / uf.UPLOAD_MANIFEST).is_file()
+    assert len(listing(fake.up)) == 2

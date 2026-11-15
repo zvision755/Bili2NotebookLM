@@ -8,6 +8,8 @@ The folder is a SIBLING of `<BV>/` on purpose: `clean`, the batch manifest and c
 cache, or freshly merged files (`prepare`); never symlinks, so deleting either side cannot damage the other.
 A small hidden manifest (`.bili2nb-upload.json`) records which files are OURS: a rebuild removes exactly
 those and never an unknown file, and a file we do not own is never overwritten (`name (2)` instead).
+"Hidden" is the leading dot everywhere, plus FILE_ATTRIBUTE_HIDDEN on Windows (best effort, so selecting
+and dragging the folder's visible files never drags the manifest along).
 
 Two writers share this code:
   * `convert` / `import` write the UNMERGED set: one audio (+ one PDF when the part has one) per part,
@@ -24,6 +26,7 @@ import json
 import os
 import secrets
 import shutil
+import sys
 from collections.abc import Callable
 from dataclasses import dataclass
 from pathlib import Path
@@ -71,6 +74,49 @@ def hardlink_or_copy(src: Path, dst: Path) -> None:
         shutil.copy2(src, dst)
 
 
+# ----------------------------------------------------------------------- hidden attribute (Windows)
+_FILE_ATTRIBUTE_HIDDEN = 0x2
+_FILE_ATTRIBUTE_NORMAL = 0x80
+_INVALID_FILE_ATTRIBUTES = 0xFFFFFFFF
+
+
+def _file_attrs():
+    """`(get, set)` = kernel32 Get/SetFileAttributesW on Windows, None everywhere else (or if unavailable)."""
+    if sys.platform != "win32":
+        return None
+    try:
+        import ctypes
+        from ctypes import wintypes
+
+        k32 = ctypes.WinDLL("kernel32", use_last_error=True)  # type: ignore[attr-defined]
+        k32.GetFileAttributesW.argtypes = [wintypes.LPCWSTR]
+        k32.GetFileAttributesW.restype = wintypes.DWORD
+        k32.SetFileAttributesW.argtypes = [wintypes.LPCWSTR, wintypes.DWORD]
+        k32.SetFileAttributesW.restype = wintypes.BOOL
+        return k32.GetFileAttributesW, k32.SetFileAttributesW
+    except Exception:  # noqa: BLE001 - best effort, never break the run
+        return None
+
+
+def set_hidden(path: Path, hidden: bool = True, *, api=None) -> bool:
+    """Set or clear FILE_ATTRIBUTE_HIDDEN on `path` (other attribute bits kept). Windows only: elsewhere, or
+    on any failure, nothing happens and it returns False. Never raises. `api` = `(get, set)` for tests."""
+    try:
+        api = api or _file_attrs()
+        if api is None:
+            return False
+        get, set_ = api
+        cur = int(get(str(path)))
+        if cur == _INVALID_FILE_ATTRIBUTES:
+            return False
+        new = (cur | _FILE_ATTRIBUTE_HIDDEN) if hidden else (cur & ~_FILE_ATTRIBUTE_HIDDEN)
+        if new == cur:
+            return True
+        return bool(set_(str(path), new or _FILE_ATTRIBUTE_NORMAL))  # 0 is not a settable value
+    except Exception:  # noqa: BLE001
+        return False
+
+
 # ------------------------------------------------------------------------------- our manifest
 def _read_doc(up: Path) -> dict:
     try:
@@ -100,7 +146,10 @@ def _write_manifest(up: Path, video_id: str, mode: str, entries: list[dict]) -> 
            "entries": [{"name": e["name"], "kind": e.get("kind"), "parts": e.get("parts")} for e in entries]}
     tmp = up / f".{UPLOAD_MANIFEST}.{secrets.token_hex(3)}.tmp"
     tmp.write_text(json.dumps(doc, ensure_ascii=False, indent=2), encoding="utf-8")
-    os.replace(tmp, up / UPLOAD_MANIFEST)
+    target = up / UPLOAD_MANIFEST
+    set_hidden(target, False)  # Windows refuses to replace/overwrite a HIDDEN file; (re)hidden right below
+    os.replace(tmp, target)
+    set_hidden(target, True)
 
 
 def _free_name(up: Path, name: str, taken: set[str]) -> str:
