@@ -37,6 +37,18 @@ READ_BASE_DELAY = 1.0
 READ_MAX_DELAY = 15.0
 READ_DELAY_SCALE = 1.0  # tests set 0 so retries do not sleep
 
+# A drop while the registration response is read (no `source_id` on the error) can only leave an
+# unfinished PREPARING stub: the file bytes are sent in a LATER stage of the same call, so nothing
+# usable can appear. Look briefly (list lag), do not poll the full reconcile window for it.
+REGISTER_RECONCILE_SEC = 20.0
+
+# curl_cffi errors that mean "the exchange broke on the wire, the server may have acted". They are
+# OSError subclasses but NOT httpx/SDK errors: the SDK's curl transport converts failures only up
+# to the response headers; a cut while the BODY streams (live: `curl: (56) Connection closed
+# abruptly`) reaches us raw. Deliberately a short allow-list, not all of curl's RequestException
+# (invalid URL / closed session / bad impersonation are caller bugs, not lost responses).
+_CURL_NET_NAMES = ("ConnectionError", "Timeout", "IncompleteRead", "ChunkedEncodingError", "ProxyError")
+
 
 def notebook_url(notebook_id: str) -> str:
     return NOTEBOOK_URL.format(id=notebook_id)
@@ -122,7 +134,16 @@ def net_errors() -> tuple[type[BaseException], ...]:
     import httpx
 
     nl = _sdk()
-    return (nl.NetworkError, nl.ServerError, TimeoutError, httpx.RequestError)
+    return (nl.NetworkError, nl.ServerError, TimeoutError, httpx.RequestError, *_curl_net_errors())
+
+
+def _curl_net_errors() -> tuple[type[BaseException], ...]:
+    """curl_cffi network exception classes; () when curl_cffi is not importable (httpx transport)."""
+    try:
+        from curl_cffi.requests import exceptions as ce
+    except ImportError:
+        return ()
+    return tuple(c for n in _CURL_NET_NAMES if isinstance(c := getattr(ce, n, None), type))
 
 
 def map_sdk_error(exc: BaseException, *, default: str) -> Bili2nbError:
@@ -164,6 +185,11 @@ class NotebookAdapter:
         self._src_cache: dict[str, list] = {}
         # notebooks whose post-upload twin check failed or found nothing: skipped for the run
         self._twin_off: set[str] = set()
+        # notebook id -> [(file names, ids that existed before the failed registration)]. A
+        # registration whose response was lost, and whose cloud state we could not read afterwards,
+        # may have left a PREPARING stub we cannot name yet. The next successful fresh read deletes
+        # exactly: stuck + one of those names + NOT in that baseline (it appeared after our attempt).
+        self._suspects: dict[str, list[tuple[frozenset, frozenset]]] = {}
 
     # -- idempotent reads with their own retry ------------------------------
     async def _read(self, what: str, fn, attempts: int = READ_ATTEMPTS):
@@ -193,6 +219,16 @@ class NotebookAdapter:
         cached = self._src_cache.get(notebook_id)
         if cached is not None:
             self._src_cache[notebook_id] = [s for s in cached if s.id not in set(ids)]
+
+    def has_suspects(self, notebook_id: str) -> bool:
+        return bool(self._suspects.get(notebook_id))
+
+    def _suspect_evidence(self, notebook_id, sources) -> set[str]:
+        """Ids in a FRESH list that are provably products of our failed registration attempts."""
+        out: set[str] = set()
+        for names, baseline in self._suspects.get(notebook_id, ()):
+            out |= {s.id for s in sources if s.id not in baseline and s.title in names}
+        return out
 
     def _note(self, msg: str) -> None:
         hook = self.log_hook
@@ -356,8 +392,14 @@ class NotebookAdapter:
                 install_chunked_upload(client)  # raises SDK_INCOMPATIBLE instead of degrading
             before = await self._before_list(client, notebook_id, names, owned_ids, taken_ids)
             before_ids = {s.id for s in before}
-            # (1) leftovers we can PROVE are ours from earlier attempts
-            await self._delete_owned(client, notebook_id, before, owned_ids)
+            # (1) leftovers we can PROVE are ours from earlier attempts (recorded ids, or stubs that
+            # appeared after a registration of ours whose outcome we could not verify)
+            suspect_ids = self._suspect_evidence(notebook_id, before)
+            if suspect_ids:
+                self._note(f"upload {path.name}: removing unfinished source(s) left by an earlier "
+                           f"dropped registration {sorted(suspect_ids)}")
+            await self._delete_owned(client, notebook_id, before, owned_ids | suspect_ids)
+            self._suspects.pop(notebook_id, None)  # `before` was a fresh read: resolved (failures -> orphans)
             usable = [s for s in before
                       if s.id not in taken_ids and s.title in names and s.status.name in _USABLE]
             if usable:
@@ -372,7 +414,9 @@ class NotebookAdapter:
                 # (the original NETWORK_ERROR is what the caller retries on).
                 found = None
                 try:
-                    found = await self._reconcile(client, notebook_id, names, before_ids, reconcile_sec)
+                    window = reconcile_sec if getattr(exc, "source_id", None) else min(
+                        reconcile_sec, REGISTER_RECONCILE_SEC)
+                    found = await self._reconcile(client, notebook_id, names, before_ids, window)
                 except Exception as rexc:  # noqa: BLE001
                     self._note(f"upload {path.name}: reconcile failed ({describe_exc(rexc)})")
                 if found is not None and found.status.name in _USABLE:
@@ -393,6 +437,13 @@ class NotebookAdapter:
                 unlisted = {i for i in evidence if i not in deleted and i not in failed}
                 if not listed:
                     self._pending_orphans |= unlisted
+                    # We could not even read the cloud: a stub we cannot name may exist. Remember
+                    # it so the next fresh read (next attempt / next run's sweep) cleans it.
+                    entry = (frozenset(names), frozenset(before_ids))
+                    if entry not in self._suspects.setdefault(notebook_id, []):
+                        self._suspects[notebook_id].append(entry)
+                    self._note(f"upload {path.name}: possible residue in the cloud could not be "
+                               "checked; will be cleaned on the next fresh read")
                 self._note(f"upload {path.name}: cleanup deleted={sorted(deleted)} "
                            f"could_not_delete={sorted(failed)} unverified={sorted(unlisted)}")
                 if failed:
@@ -404,13 +455,15 @@ class NotebookAdapter:
                         detail=sanitize(f"{cause} orphan_source_ids={','.join(sorted(failed))}"),
                         extra={"orphan_source_ids": sorted(failed)},
                     ) from exc
-                if unlisted and not listed:
-                    # Could not even look: stay retryable. The ids are in `_pending_orphans`, so the
-                    # next attempt (and the persisted job record) deletes them while still stuck.
+                if not listed:
+                    # Could not even look: stay retryable. Known ids are in `_pending_orphans`
+                    # (persisted by the importer); unknown stubs are in `_suspects`. The next
+                    # attempt deletes them while still stuck, and never re-uploads blindly.
                     raise Bili2nbError(
                         "NETWORK_ERROR", tr("上传时连接中断，且无法核对云端残留；已记下可疑来源，重试时会先清理。",
                                         "The connection dropped during upload and the cloud could not be checked; the suspect sources were noted and are cleaned first on retry."),
-                        detail=sanitize(f"{cause} orphan_pending={','.join(sorted(unlisted))}"),
+                        detail=sanitize(f"{cause} possible_residue=1"
+                                        + (f" orphan_pending={','.join(sorted(unlisted))}" if unlisted else "")),
                     ) from exc
                 if deleted:
                     raise Bili2nbError(
@@ -456,7 +509,7 @@ class NotebookAdapter:
         owned stuck sources (their status must be current, READY is never deleted), or a not-taken
         same-name source is cached as not usable (it may have become READY)."""
         cached = self._src_cache.get(notebook_id)
-        if (cached is None or owned_ids
+        if (cached is None or owned_ids or notebook_id in self._suspects
                 or any(s.id not in taken_ids and s.title in names and s.status.name not in _USABLE
                        for s in cached)):
             return await self._list(client, notebook_id)

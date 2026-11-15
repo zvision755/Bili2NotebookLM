@@ -699,3 +699,25 @@ SceneDetect 失败 → 回退定时取帧并写 warning（单元测试覆盖）�
 **已验证（macOS，假 SDK 对象，离线）**：新增 `tests/unit/test_read_resilience.py` 10 个：列表前 3 次断开后成功且 3 次失败都写日志；列表一直失败时是 `NETWORK_ERROR`、保留 `curl: (56)`、没上传任何东西；5 个文件只读 ≤2 次列表（而不是 5 次）；孪生检查失败后停用；云端已有未记录来源被复用、被别的分 P 占用的 id 不被复用；只凭名字不删、READY 不删；owned 的卡住来源用重读的最新状态才删（缓存里是旧的 READY 也不会误判）；`sweep` 重试且与上传共用读取；`sweep` 读不到只是跳过；`notebook_exists` 重试。原有 2 个诊断测试按"每次读自带重试"更新了调用序号。全量 `uv run pytest -q`：`1000 passed, 13 skipped`；`uv run ruff check .`：`All checks passed!`。
 
 **未验证**：**没有对真实 NotebookLM 运行**（没有 import / retry / auth）；6 次内层重试在真实 170+ 来源笔记本上能否把整段续传跑完、重试等待是否合适，要等在 Windows 上用户同意后跑真实 retry。若断开是网络层按响应大小掐断，重试也可能一直失败，此时任务仍会保留、可再次 `retry`。
+
+
+## 登记来源（ADD_SOURCE_FILE）响应读到一半被断开：认得原始 curl 断线、核对后清理、不重复上传（2026-11-15）
+
+**背景（真实故障，Windows，170+ 来源的大笔记本）**：只读重试生效后，`add_file` 仍失败：某个音频 8 次尝试全部失败，每次 30–60 秒，异常是**原始的** `ConnectionError: curl: (56) Connection closed abruptly`，任务日志里没有 "connection lost"，也没有核对记录。
+
+**调查结论（只读，源码级，未抓包）**：
+- 路径：`add_file` → `_register_file_source_for_upload`（RPC `ADD_SOURCE_FILE`，内部重试关闭）→ 内核走 `client.stream("POST")`。SDK 的 curl 传输层（`_curl_cffi_transport.py`）只在 `__aenter__`（响应头阶段）把 curl 异常转成 `httpx.RequestError`；**正文流式读取阶段**（`_StreamedResponse.aiter_bytes` → `aiter_content()`）出错时不转换，原始 curl_cffi 异常一路穿出 SDK。SDK 其他位置没有转换它（登记阶段的失败也不经过 `raise_partial_upload_failure`，该函数只给 `start_session` / `upload_finalize` 阶段加 `source_id`，且只转换 `httpx.RequestError`）。
+- 类型：`curl_cffi.requests.exceptions.ConnectionError` → `RequestException`（即 `RequestsError`）→ `CurlError` + **内置 `OSError`**；**不是**内置 `ConnectionError` 子类，也不是 httpx / SDK 异常。因此旧的 `net_errors()` 不认它（只有 `_read` 与 `map_sdk_error` 因为兜了 `OSError` 才把它当网络错误）。
+- curl_cffi 是已有的传递依赖（`notebooklm-py[impersonate]` 拉入，`uv.lock` 里 0.17.0），适配器此前已在 `_fresh_connections` 里带 `ImportError` 退化地导入它。
+- 云端是否会留下空壳：登记 RPC 发出后响应丢失，**可能**已建出 PREPARING 空壳（服务端在 ADD_SOURCE_FILE 时就建来源条目，字节在后续阶段才传），但**没有在真实环境查证**。SDK 公开接口里**没有**"拿已有来源号接着传"的办法（`add_file` 每次都重新登记；续传 URL / `start_resumable_upload` 属私有内部接口），所以不做续传，只做"核对 → 认领可用的 / 清理空壳 → 否则安全重试"。
+
+**改动**（只有 `src/bili2nb/notebook/adapter.py`，命令行用法不变）：
+- **A**：`net_errors()` 增加 curl_cffi 的 `ConnectionError`、`Timeout`、`IncompleteRead`、`ChunkedEncodingError`、`ProxyError`（短白名单；`InvalidURL`、`SessionClosed` 等调用方错误、本地 `OSError` 不算网络错误）。curl_cffi 不可导入时自动退化为原元组。所有用 `net_errors()` 的地方同步受益：`upload_file` 的核对/清理/丢缓存/"connection lost" 日志、`map_sdk_error`，以及 **`create_notebook`**（此前原始 curl 断线会被当普通 `NETWORK_ERROR` 由外层自动重试，有重复建本风险，现在会先按标题核对）。
+- **B**：登记失败后：丢弃缓存 → 带重试的读取重新读列表 → 与上传前快照对比。本次运行新出现且带本文件名的来源：可用（READY/PROCESSING）就认领、不重传；PREPARING/ERROR 空壳就删除并以可重试的 `NETWORK_ERROR` 返回（详情含 `orphan_deleted`）；删不掉的记入 `orphans`（沿用 `drain_orphans` / `cleanup_owned`）。没有 `source_id` 的失败（登记阶段）只做 ≤20 秒的核对窗口（`REGISTER_RECONCILE_SEC`），因为此时字节还没发出，不可能出现可用来源，不必等满 90 秒；带 `source_id` 的失败仍用原窗口。
+- **B（读列表也失败）**：此前会误报"云端未收到该文件"。现在记一条"可能有残留"（`_suspects`：文件名 + 失败前的来源快照），返回 `NETWORK_ERROR`（详情含 `possible_residue=1`）；同一进程里下一次尝试（外层 8 次退避）会强制重读，并删除"状态卡住 + 文件名吻合 + **不在失败前快照里**"的来源。多 P 任务下次运行开头本来就有按精确文件名的 `sweep_stuck_stubs`。
+- **删除依据（绝不删无法证明是本次运行建出的）**：只删 PREPARING/ERROR；且必须有证据之一：任务记录的 orphans、SDK 异常附带的 `source_id`、本次调用期间新出现（不在快照里）且文件名吻合；READY/PROCESSING 永不删；快照里原本就有的同名来源（可能是用户自己的）永不删。
+- **做不到 / 风险（C）**：① 无法区分"用户在同一时间窗口手动上传的同名文件"：该文件若在快照之后出现且已可用会被认领，若卡在 PREPARING 会被当作空壳删除（窗口为秒级，且笔记本是本工具新建的）。② "可能有残留"只存在于本进程内，不写入任务库；单 P 路径（文件名固定为 `audio.m4a` / `keyframes.pdf`，没有结尾 sweep）若整个进程退出前都读不到列表，空壳会留到被手动清理（只占一个来源配额，不影响内容）；多 P 路径下次运行开头按精确文件名清理。③ 没有"拿已有来源号续传"的公开接口，不续传。
+
+**已验证（macOS，假对象，离线，mock 验证，非真实 NotebookLM）**：新增 `tests/unit/test_register_disconnect.py` 11 个：原始 curl 断线被识别为网络错误（含 `InvalidURL`、本地 `PermissionError` 不算）；curl_cffi 缺失时安全退化；映射为可重试 `NETWORK_ERROR` 且保留 `curl: (56)`；登记失败留下空壳 → 记 "connection lost" 日志并在返回前清理；同进程重试只上传一份；云端其实已有可用来源 → 认领、只调用一次 `add_file`；快照里原有的同名卡住来源 / 无关来源不被删；读列表也失败 → 记下残留，网络恢复后的下一次尝试清掉空壳；快照基线与状态判断仍生效且认领新出现的可用来源；非网络错误（`RuntimeError`）仍是 `UPLOAD_FAILED`、不核对不清理；`create_notebook` 遇原始 curl 断线先核对、不重复建本。全量 `uv run pytest -q`：`1011 passed, 13 skipped`；`uv run ruff check`：`All checks passed!`。
+
+**未验证**：**没有对真实 NotebookLM 运行**（未 import / retry / auth）；"登记阶段断线时云端是否真的留下空壳""正文读到一半被断开的真实频率"均未在真实环境证实。SDK 行为来自对 `.venv` 里 `notebooklm-py==0.8.6` 与 `curl_cffi==0.17.0` 的源码阅读，没有抓包。
