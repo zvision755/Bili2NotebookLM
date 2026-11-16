@@ -303,6 +303,7 @@ class MultiPartMixin:
     def _m_upload(self, job: Job) -> Job:
         t0 = time.monotonic()
         nb = job.notebook_id
+        self._arm_duplicate_guard(job)
         cleanup = getattr(self.adapter, "cleanup_owned", None)
         if job.orphans and cleanup:
             remaining = self._backoff(lambda: cleanup(nb, job.orphans), "cleanup orphans")

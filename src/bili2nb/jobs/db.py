@@ -39,11 +39,12 @@ CREATE TABLE IF NOT EXISTS jobs (
   attempts INTEGER NOT NULL DEFAULT 0, superseded INTEGER NOT NULL DEFAULT 0,
   orphans TEXT NOT NULL DEFAULT '[]',
   parts TEXT NOT NULL DEFAULT '[]',
-  plan TEXT NOT NULL DEFAULT '{}'
+  plan TEXT NOT NULL DEFAULT '{}',
+  suspects TEXT NOT NULL DEFAULT '[]'
 );
 CREATE INDEX IF NOT EXISTS idx_jobs_key ON jobs(video_key, account_key, mode);
 """
-_JSON_FIELDS = {"options", "sources", "ready", "visual", "warnings", "timings", "orphans", "parts", "plan"}
+_JSON_FIELDS = {"options", "sources", "ready", "visual", "warnings", "timings", "orphans", "parts", "plan", "suspects"}
 
 
 def _now() -> str:
@@ -90,6 +91,10 @@ class Job:
     # Both are EMPTY for jobs created before V1.2 (legacy single-part jobs keep using the old columns).
     parts: list = field(default_factory=list)
     plan: dict = field(default_factory=dict)
+    # Registrations whose outcome is unknown (the response was lost, or the run died mid-call):
+    # [{"names": [...], "baseline": [source ids that existed before]}]. The next run reads the cloud
+    # and settles them BEFORE it registers that file again (duplicate guard). No secrets inside.
+    suspects: list = field(default_factory=list)
 
 
 class JobStore:
@@ -108,7 +113,8 @@ class JobStore:
     def _migrate(c: sqlite3.Connection) -> None:
         """Add columns introduced after V1 to existing databases (idempotent)."""
         cols = {r[1] for r in c.execute("PRAGMA table_info(jobs)")}
-        for name, default in (("orphans", "'[]'"), ("parts", "'[]'"), ("plan", "'{}'")):
+        for name, default in (("orphans", "'[]'"), ("parts", "'[]'"), ("plan", "'{}'"),
+                              ("suspects", "'[]'")):
             if name not in cols:
                 c.execute(f"ALTER TABLE jobs ADD COLUMN {name} TEXT NOT NULL DEFAULT {default}")
         c.commit()

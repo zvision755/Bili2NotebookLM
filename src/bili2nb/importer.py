@@ -340,9 +340,22 @@ class Importer(MultiPartMixin):
             job = self.store.update(job.job_id, orphans=sorted(set(job.orphans) | set(ids)))
         return job
 
+    def _arm_duplicate_guard(self, job: Job) -> None:
+        """Hand the adapter the unresolved-registration records saved in the job, and make it save every
+        change straight back (also when the run dies mid-upload). Used by single- and multi-part uploads."""
+        adapter, nb = self.adapter, job.notebook_id
+        if not hasattr(adapter, "restore_suspects"):
+            return
+        adapter.suspect_hook = lambda _nb, recs: self.store.update(job.job_id, suspects=recs)
+        if job.suspects:
+            self._jlog(f"duplicate guard: {len(job.suspects)} unresolved registration record(s) from an earlier "
+                       "run; the cloud is read and they are settled before the file is registered again")
+            adapter.restore_suspects(nb, job.suspects)
+
     def _stage_upload(self, job: Job) -> Job:
         t0 = time.monotonic()
         nb = job.notebook_id
+        self._arm_duplicate_guard(job)
         cleanup = getattr(self.adapter, "cleanup_owned", None)
         if job.orphans and cleanup:
             # Only ids this job recorded itself are ever deleted (never "same name" guesses).
