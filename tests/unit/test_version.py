@@ -205,10 +205,10 @@ class _FakeImporter:
 def test_bare_url_and_options_still_route_to_import(iso, monkeypatch):
     _FakeImporter.calls = []
     monkeypatch.setattr(cli, "_make_importer", lambda: _FakeImporter())
-    r = runner.invoke(cli.app, ["BV1VV4y1V7Pz", "--json"])
+    r = runner.invoke(cli.app, ["BV1VV4y1V7Pz", "--upload", "--json"])
     assert r.exit_code == 0, r.output
     assert _FakeImporter.calls[0][0] == "https://www.bilibili.com/video/BV1VV4y1V7Pz"
-    r = runner.invoke(cli.app, ["--json", "--keep-files", "BV1VV4y1V7Pz"])
+    r = runner.invoke(cli.app, ["--json", "--upload", "--keep-files", "BV1VV4y1V7Pz"])
     assert r.exit_code == 0 and _FakeImporter.calls[1][1]["keep_files"] is True
 
 

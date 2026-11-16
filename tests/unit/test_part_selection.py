@@ -330,7 +330,7 @@ def cli_env(env, monkeypatch):
 
 
 def test_cli_import_range_json_is_a_single_pure_object(cli_env):
-    r = runner.invoke(cli.app, [URL, "--part", "3-5", "--json", "--output", str(cli_env.tmp / "o")])
+    r = runner.invoke(cli.app, [URL, "--upload", "--part", "3-5", "--json", "--output", str(cli_env.tmp / "o")])
     assert r.exit_code == 0, r.output
     obj = json.loads(r.stdout)  # the WHOLE stdout is one JSON object
     assert obj["selection"] == "P3-5" and obj["part_count"] == 10
@@ -347,7 +347,8 @@ def test_cli_convert_range_json_is_pure(cli_env):
 
 @pytest.mark.parametrize("cmd", [["import"], ["convert"], []])
 def test_cli_bad_spec_is_invalid_url_exit_10_and_json_stays_pure(cli_env, cmd):
-    r = runner.invoke(cli.app, [*cmd, URL, "--part", "5-3", "--json"])
+    extra = ["--upload"] if not cmd else []
+    r = runner.invoke(cli.app, [*cmd, URL, "--part", "5-3", "--json", *extra])
     assert r.exit_code == 10
     obj = json.loads(r.stdout)
     assert obj["status"] == "failed" and obj["error_code"] == "INVALID_URL" and "5-3" in obj["message"]
@@ -355,7 +356,7 @@ def test_cli_bad_spec_is_invalid_url_exit_10_and_json_stays_pure(cli_env, cmd):
 
 
 def test_cli_single_part_still_works_as_before(cli_env):
-    r = runner.invoke(cli.app, [URL, "--part", "2", "--json", "--output", str(cli_env.tmp / "o")])
+    r = runner.invoke(cli.app, [URL, "--upload", "--part", "2", "--json", "--output", str(cli_env.tmp / "o")])
     assert r.exit_code == 0, r.output
     obj = json.loads(r.stdout)
     assert obj["video_key"] == f"{BV}_1002" and obj["source_count"] == 2

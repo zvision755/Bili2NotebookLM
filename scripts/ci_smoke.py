@@ -7,8 +7,10 @@ real NotebookLM create/upload API. It verifies, with EXACT expectations:
 * `--help` exits 0;
 * `doctor --json` exits 0, prints exactly one valid JSON object, every REQUIRED check is "ok";
   login/browser checks are OPTIONAL (CI has no Google account) and may warn;
-* an unauthenticated `import --json` exits with the AUTH_REQUIRED code (20) and a JSON body whose
-  `error_code` is AUTH_REQUIRED, *before* anything is downloaded;
+* an unauthenticated `auth check --json` exits with the AUTH_REQUIRED code (20) and a JSON body whose
+  `error_code` is AUTH_REQUIRED (since 2026-11-16 `import` converts BEFORE it checks the login, and the
+  default `bili2nb <URL>` never checks it, so those two can no longer be exercised without a real
+  download; this smoke test stays offline);
 * error paths (`INVALID_URL`, `JOB_NOT_FOUND`) return their exact codes;
 * every `--json` stdout is a single valid JSON document (no progress bars, logs or credentials);
 * no output contains cookie/token-like text.
@@ -131,18 +133,17 @@ def run(cmd: list[str], expect_auth_exit: int = 20) -> list[str]:
 
         check("--help", ["--help"], 0, is_json=False)
         check("doctor --json", ["doctor", "--json"], 0, doctor=True)
-        check("unauthenticated import", ["BV1VV4y1V7Pz", "--json"], expect_auth_exit,
+        check("unauthenticated auth check", ["auth", "check", "--json"], expect_auth_exit,
               want_code="AUTH_REQUIRED")
-        check("unauthenticated explicit import", ["import", "BV1VV4y1V7Pz", "--json"], expect_auth_exit,
-              want_code="AUTH_REQUIRED")
+        check("run --help", ["run", "--help"], 0, is_json=False)
         check("invalid url", ["convert", "https://example.com/x", "--json"], 10, want_code="INVALID_URL")
         check("unknown job", ["status", "no-such-job", "--json"], 30, want_code="JOB_NOT_FOUND")
         check("jobs --json", ["jobs", "--json"], 0)
 
-        # AUTH_REQUIRED must be raised BEFORE anything is downloaded.
+        # nothing above may download anything
         work = tmp_p / "work" / "work"
         if work.exists() and any(work.iterdir()):
-            problems.append("unauthenticated import left files in the work dir (it must fail before downloading)")
+            problems.append("the offline smoke run left files in the work dir (it must not download anything)")
     return problems
 
 

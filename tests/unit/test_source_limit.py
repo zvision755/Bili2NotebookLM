@@ -117,7 +117,7 @@ def test_cli_json_shows_the_override(cli_env):
 
 
 def test_cli_default_form_accepts_the_flag_too(cli_env):
-    r = runner.invoke(cli.app, [URL, "--source-limit", "4", "--json", "--output", str(cli_env.tmp / "o")])
+    r = runner.invoke(cli.app, [URL, "--upload", "--source-limit", "4", "--json", "--output", str(cli_env.tmp / "o")])
     assert r.exit_code == 0, r.output
     assert json.loads(r.stdout)["source_count"] == 4
 

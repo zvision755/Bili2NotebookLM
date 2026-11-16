@@ -11,11 +11,12 @@ those and never an unknown file, and a file we do not own is never overwritten (
 "Hidden" is the leading dot everywhere, plus FILE_ATTRIBUTE_HIDDEN on Windows (best effort, so selecting
 and dragging the folder's visible files never drags the manifest along).
 
-Two writers share this code:
-  * `convert` / `import` write the UNMERGED set: one audio (+ one PDF when the part has one) per part,
-    cumulative over every part of the BV that is currently converted OK in the cache.
-  * `prepare` writes its planned set (merged when over the source limit) through `write_folder`.
-Whichever ran last owns the folder: its files replace the other's (only files recorded as ours).
+Layout (since 2026-11-16): the ROOT always holds the UNMERGED set: one audio (+ one PDF when the part has one)
+per part, cumulative over every part of the BV that is currently converted OK in the cache (written by
+`convert` / `import` / `prepare` through `build_unmerged`). The optional subfolder `merged/` holds ONLY files
+that were produced by merging several parts (written by `write_merged`); the root is never changed by a merge.
+Merged files are recorded in the same hidden manifest (key "merged"), so a re-merge removes exactly the old
+ones, and `clean` removes them together with the rest of what we wrote.
 
 Login-free: nothing here imports `bili2nb.notebook` or touches the jobs database or any login state.
 """
@@ -36,6 +37,7 @@ from bili2nb.bilibili.parser import safe_name
 from bili2nb.i18n import t
 
 UPLOAD_MANIFEST = ".bili2nb-upload.json"
+MERGED_DIRNAME = "merged"
 MB = 1024 * 1024
 _TITLE_LEN = 40
 
@@ -61,6 +63,19 @@ def label(parts: list[int], width: int) -> str:
     if len(parts) <= 3:
         return "+".join(p(n) for n in parts)
     return f"{p(parts[0])}-{p(parts[-1])} ({len(parts)})"
+
+
+def runs_text(parts: list[int], width: int) -> str:
+    """`P001-P070, P075` for any sorted part list (consecutive runs of 2+ become `Pa-Pb`)."""
+    runs: list[str] = []
+    i = 0
+    while i < len(parts):
+        j = i
+        while j + 1 < len(parts) and parts[j + 1] == parts[j] + 1:
+            j += 1
+        runs.append(f"P{parts[i]:0{width}d}" if i == j else f"P{parts[i]:0{width}d}-P{parts[j]:0{width}d}")
+        i = j + 1
+    return ", ".join(runs)
 
 
 def file_name(parts: list[int], width: int, title: str, ext: str) -> str:
@@ -141,9 +156,31 @@ def remove_ours(up: Path) -> None:
             f.unlink(missing_ok=True)
 
 
-def _write_manifest(up: Path, video_id: str, mode: str, entries: list[dict]) -> None:
+def _merged_entries(up: Path) -> list[dict]:
+    """The merged-file entries recorded in the manifest (valid basenames only, never hidden)."""
+    block = _read_doc(up).get("merged")
+    items = block.get("entries") if isinstance(block, dict) else None
+    out = []
+    for e in items if isinstance(items, list) else []:
+        n = e.get("name") if isinstance(e, dict) else None
+        if isinstance(n, str) and n and n == Path(n).name and not n.startswith("."):
+            out.append({"name": n, "kind": e.get("kind"), "parts": e.get("parts")})
+    return out
+
+
+def read_merged(up: Path) -> list[str]:
+    """File names this tool wrote into `up/merged/` (basename only)."""
+    return [e["name"] for e in _merged_entries(up)]
+
+
+def _write_manifest(up: Path, video_id: str, mode: str, entries: list[dict],
+                    merged: list[dict] | None = None) -> None:
     doc = {"schema": 1, "video_id": video_id, "mode": mode, "files": [e["name"] for e in entries],
            "entries": [{"name": e["name"], "kind": e.get("kind"), "parts": e.get("parts")} for e in entries]}
+    if merged:
+        doc["merged"] = {"dir": MERGED_DIRNAME, "files": [e["name"] for e in merged],
+                         "entries": [{"name": e["name"], "kind": e.get("kind"), "parts": e.get("parts")}
+                                     for e in merged]}
     tmp = up / f".{UPLOAD_MANIFEST}.{secrets.token_hex(3)}.tmp"
     tmp.write_text(json.dumps(doc, ensure_ascii=False, indent=2), encoding="utf-8")
     target = up / UPLOAD_MANIFEST
@@ -174,6 +211,7 @@ def write_folder(up: Path, video_id: str, build: Callable[[Path], list[tuple[str
     `{"name","path","bytes","kind","parts"}` sorted by name."""
     created_dir = not up.exists()
     up.mkdir(parents=True, exist_ok=True)
+    kept_merged = _merged_entries(up)  # a root rewrite never touches (or forgets) the merged files
     staging = up / f".staging-{secrets.token_hex(3)}"
     staging.mkdir()
     try:
@@ -186,14 +224,63 @@ def write_folder(up: Path, video_id: str, build: Callable[[Path], list[tuple[str
             os.replace(staging / name, up / target)
             entries.append({"name": target, "path": str(up / target), "bytes": (up / target).stat().st_size, **meta})
         entries.sort(key=lambda e: e["name"])
-        _write_manifest(up, video_id, mode, entries)
+        _write_manifest(up, video_id, mode, entries, kept_merged)
         return entries
     except BaseException:
-        if created_dir and not read_ours(up):
+        if created_dir and not read_ours(up) and not kept_merged:
             shutil.rmtree(up, ignore_errors=True)
         raise
     finally:
         shutil.rmtree(staging, ignore_errors=True)
+
+
+def write_merged(up: Path, video_id: str, build: Callable[[Path], list[tuple[str, dict]]]) -> list[dict]:
+    """(Re)write `up/merged/`: `build(staging)` returns `[(file name, meta)]` (meta = {"kind", "parts"}); only
+    after it succeeded are the previous merged files (ours only) removed, so a failed build changes nothing.
+    An empty result clears the merged files and drops the folder. The root files are never touched.
+    Returns the entries `{"name","path","bytes","kind","parts"}` sorted by name."""
+    up.mkdir(parents=True, exist_ok=True)
+    staging = up / f".staging-{secrets.token_hex(3)}"
+    staging.mkdir()
+    mdir = up / MERGED_DIRNAME
+    try:
+        staged = build(staging)
+        for name in read_merged(up):  # ours only; a file the user put in merged/ stays
+            f = mdir / name
+            if f.is_file() or f.is_symlink():
+                f.unlink(missing_ok=True)
+        entries, taken = [], set()
+        if staged:
+            mdir.mkdir(exist_ok=True)
+        for name, meta in sorted(staged, key=lambda s: s[0]):
+            target = _free_name(mdir, name, taken)
+            taken.add(target)
+            os.replace(staging / name, mdir / target)
+            entries.append({"name": target, "path": str(mdir / target),
+                            "bytes": (mdir / target).stat().st_size, **meta})
+        if not staged:
+            try:
+                mdir.rmdir()  # only when empty
+            except OSError:
+                pass
+        doc = _read_doc(up)
+        root = [{"name": e["name"], "kind": e.get("kind"), "parts": e.get("parts")}
+                for e in doc.get("entries", []) if isinstance(e, dict) and isinstance(e.get("name"), str)]
+        _write_manifest(up, video_id, str(doc.get("mode") or "per_part"), root, entries)
+        return entries
+    finally:
+        shutil.rmtree(staging, ignore_errors=True)
+
+
+def root_entries(up: Path) -> list[dict]:
+    """The root files of the folder as `{"name","path","bytes","kind","parts"}` (from our manifest; existing only)."""
+    out = []
+    for e in _read_doc(up).get("entries", []):
+        n = e.get("name") if isinstance(e, dict) else None
+        if isinstance(n, str) and (up / n).is_file():
+            out.append({"name": n, "path": str(up / n), "bytes": (up / n).stat().st_size,
+                        "kind": e.get("kind"), "parts": e.get("parts")})
+    return sorted(out, key=lambda e: e["name"])
 
 
 # ------------------------------------------------------------------- the unmerged (per part) set
@@ -328,8 +415,11 @@ def remove_entries(up: Path, root: Path, *, parts: set[int] | None) -> int:
         return 0
     doc = _read_doc(real)
     ours = read_ours(real)
+    mdir = real / MERGED_DIRNAME
+    merged = [] if mdir.is_symlink() else _merged_entries(real)
     if parts is None:
         victims = set(ours)
+        merged_victims = {e["name"] for e in merged}
     else:
         entries = doc.get("entries")
         if not isinstance(entries, list):
@@ -337,6 +427,9 @@ def remove_entries(up: Path, root: Path, *, parts: set[int] | None) -> int:
         victims = {e["name"] for e in entries
                    if isinstance(e, dict) and e.get("name") in ours and isinstance(e.get("parts"), list)
                    and e["parts"] and set(e["parts"]) <= parts}
+        # same rule as the root: only merged files whose parts were ALL removed (one spanning a kept part stays)
+        merged_victims = {e["name"] for e in merged
+                          if isinstance(e.get("parts"), list) and e["parts"] and set(e["parts"]) <= parts}
     removed = 0
     for name in sorted(victims):
         f = real / name
@@ -346,12 +439,26 @@ def remove_entries(up: Path, root: Path, *, parts: set[int] | None) -> int:
                 removed += 1
         except OSError:
             victims.discard(name)
+    for name in sorted(merged_victims):
+        f = mdir / name
+        try:
+            if f.is_file() or f.is_symlink():
+                f.unlink()
+                removed += 1
+        except OSError:
+            merged_victims.discard(name)
     left = [n for n in ours if n not in victims or (real / n).exists()]
+    merged_left = [e for e in merged if e["name"] not in merged_victims or (mdir / e["name"]).exists()]
     try:
-        if left:
+        if not merged_left:
+            try:
+                mdir.rmdir()  # only succeeds when empty: files the user put there keep the folder
+            except OSError:
+                pass
+        if left or merged_left:
             kept = [e for e in (doc.get("entries") or []) if isinstance(e, dict) and e.get("name") in left]
             _write_manifest(real, str(doc.get("video_id") or ""), str(doc.get("mode") or ""),
-                            kept or [{"name": n} for n in left])
+                            kept or [{"name": n} for n in left], merged_left)
         else:
             (real / UPLOAD_MANIFEST).unlink(missing_ok=True)
             for stray in real.glob(f".{UPLOAD_MANIFEST}.*.tmp"):

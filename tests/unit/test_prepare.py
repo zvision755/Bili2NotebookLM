@@ -87,13 +87,20 @@ def fake_merge(monkeypatch):
 
 
 def names(res):
+    """The ROOT files of the upload folder (every part's own file; merging never changes them)."""
     return [f["name"] for f in res["files"]]
+
+
+def mnames(res):
+    """The files in merged/ (only files that were produced by merging)."""
+    return [f["name"] for f in res["merged_files"]]
 
 
 # ------------------------------------------------------------------------------------ planning
 def test_fits_gives_one_audio_and_one_pdf_per_part(fake):
     res = fake.run()
-    assert res["strategy"] == "per_part" and res["source_limit"] == 50
+    assert res["strategy"] == "per_part" and res["source_limit"] == 50 and res["merged_files"] == []
+    assert res["merged_dir"] is None and not (Path(res["upload_dir"]) / "merged").exists()
     assert [(f["kind"], f["parts"]) for f in res["files"]] == [
         ("audio", [1]), ("pdf", [1]), ("audio", [2]), ("pdf", [2]), ("audio", [3]), ("pdf", [3])]
 
@@ -101,11 +108,12 @@ def test_fits_gives_one_audio_and_one_pdf_per_part(fake):
 def test_exceeding_the_count_gives_aligned_groups_within_the_limit(tmp_path, fake_merge):
     f = Fake(tmp_path, n=6)
     res = f.run(source_limit=4)
-    assert res["strategy"] == "merged" and len(res["files"]) <= 4
-    audio = [x["parts"] for x in res["files"] if x["kind"] == "audio"]
-    pdf = [x["parts"] for x in res["files"] if x["kind"] == "pdf"]
+    assert res["strategy"] == "merged" and len(res["merged_files"]) <= 4
+    assert len(res["files"]) == 12  # the root keeps ALL per-part files
+    audio = [x["parts"] for x in res["merged_files"] if x["kind"] == "audio"]
+    pdf = [x["parts"] for x in res["merged_files"] if x["kind"] == "pdf"]
     assert audio == pdf == [[1, 2, 3], [4, 5, 6]]  # aligned, balanced
-    assert "P001-P003" in res["files"][0]["name"]
+    assert "P001-P003" in res["merged_files"][0]["name"]
 
 
 def test_source_limit_above_50_is_allowed(tmp_path):
@@ -115,21 +123,22 @@ def test_source_limit_above_50_is_allowed(tmp_path):
 
 def test_source_limit_below_50_is_respected(tmp_path, fake_merge):
     res = Fake(tmp_path, n=10).run(source_limit=6)
-    assert len(res["files"]) <= 6 and res["strategy"] == "merged"
+    assert res["upload_total_count"] <= 6 and res["strategy"] == "merged"
+    assert res["merged_count"] + res["remaining_file_count"] == res["upload_total_count"]
 
 
 def test_max_file_size_forces_more_groups(tmp_path, fake_merge):
     f = Fake(tmp_path, n=6, audio=10 * KB)
     big = f.run(source_limit=2, max_file_bytes=200 * KB)
     small = Fake(tmp_path / "b", n=6, audio=10 * KB).run(source_limit=12, max_file_bytes=25 * KB, merge=True)
-    assert len(big["files"]) == 2
-    assert len([x for x in small["files"] if x["kind"] == "audio"]) >= 3
-    assert all(x["bytes"] <= 25 * KB for x in small["files"])
+    assert len(big["merged_files"]) == 2
+    assert len([x for x in small["merged_files"] if x["kind"] == "audio"]) >= 3
+    assert all(x["bytes"] <= 25 * KB for x in small["merged_files"])
 
 
 def test_merge_sources_makes_as_few_files_as_possible(tmp_path, fake_merge):
     res = Fake(tmp_path, n=4).run(merge=True)
-    assert res["strategy"] == "merged" and names(res) == [n for n in names(res)] and len(res["files"]) == 2
+    assert res["strategy"] == "merged" and len(mnames(res)) == 2 and len(res["files"]) == 8
 
 
 def test_infeasible_fails_before_any_upload_folder_and_mentions_the_options(tmp_path):
@@ -201,11 +210,17 @@ def test_rerun_with_other_options_removes_only_our_stale_files(tmp_path, fake_me
     first = f.run()
     up = Path(first["upload_dir"])
     (up / "我的笔记.txt").write_text("mine", encoding="utf-8")
+    assert first["merged_files"] == []
     second = f.run(source_limit=2)
     left = {p.name for p in up.iterdir()}
-    assert "我的笔记.txt" in left
-    assert not (set(names(first)) - set(names(second))) & left  # stale per-part files are gone
-    assert set(names(second)) <= left and len(second["files"]) == 2
+    assert "我的笔记.txt" in left and "merged" in left
+    assert names(second) == names(first)  # the root is the same every time
+    assert len(second["merged_files"]) == 2
+    third = f.run(source_limit=4)  # other options: the old merged files are gone, not mixed with the new ones
+    assert sorted(p.name for p in (up / "merged").iterdir()) == sorted(mnames(third))
+    assert not set(mnames(second)) & set(mnames(third)) or mnames(second) == mnames(third)
+    f.run()  # nothing to merge any more: merged/ disappears
+    assert not (up / "merged").exists()
 
 
 def test_rerun_never_overwrites_a_foreign_file_with_the_same_name(fake):
@@ -223,9 +238,10 @@ def test_rerun_never_overwrites_a_foreign_file_with_the_same_name(fake):
 
 def test_merged_file_uses_real_extension_and_a_range_name(tmp_path, fake_merge):
     res = Fake(tmp_path, n=13).run(source_limit=2)
-    assert names(res)[0].startswith("P001-P013 ") and names(res)[0].endswith(".m4a")
-    assert names(res)[1].endswith(".pdf")
-    assert all((Path(res["upload_dir"]) / n).is_file() for n in names(res))
+    assert mnames(res)[0].startswith("P001-P013 ") and mnames(res)[0].endswith(".m4a")
+    assert mnames(res)[1].endswith(".pdf")
+    assert all((Path(res["upload_dir"]) / "merged" / n).is_file() for n in mnames(res))
+    assert all((Path(res["upload_dir"]) / n).is_file() for n in names(res)) and len(names(res)) == 26
 
 
 def test_audio_only_has_no_pdfs_and_allows_limit_one(tmp_path):

@@ -9,3 +9,16 @@ def _no_chunked_install_by_default(monkeypatch, request):
         monkeypatch.setenv("BILI2NB_CHUNKED_UPLOAD", "1")
     else:
         monkeypatch.setenv("BILI2NB_CHUNKED_UPLOAD", "0")
+
+
+@pytest.fixture(autouse=True)
+def _no_real_convert_phase(monkeypatch, request):
+    """`import` / the default flow run a LOCAL convert before anything else (`cli._convert_phase`). Tests that
+    drive a fake Importer must not hit Bilibili, so by default that phase is a one-part no-op. Tests that
+    exercise the real phase (with fake downloader/converter) opt back in with `real_convert_phase`."""
+    if "real_convert_phase" in request.keywords:
+        return
+    from bili2nb import cli
+
+    monkeypatch.setattr(cli, "_convert_phase", lambda *a, **k: {
+        "status": "ok", "parts": [{}], "part_count": 1, "upload_dir": None, "upload_files": []})

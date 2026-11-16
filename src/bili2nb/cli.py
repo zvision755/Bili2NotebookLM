@@ -37,10 +37,11 @@ _GROUP_FLAGS = {"--help", "--install-completion", "--show-completion", "--versio
 
 
 class _DefaultImportGroup(TyperGroup):
-    """yt-dlp style: `bili2notebooklm <URL|BV号> [options]` == `bili2notebooklm import ...`.
+    """yt-dlp style: `bili2notebooklm <URL|BV号> [options]` == `bili2notebooklm run ...`.
 
     If the first argument is not a known sub-command (or a group-level flag), it is treated
-    as the arguments of `import`. Known sub-commands are never hijacked.
+    as the arguments of `run` (convert, then optional merge, then optional upload; since 2026-11-16 this is
+    no longer `import`). Known sub-commands are never hijacked.
     """
 
     def main(self, *args, **kwargs):
@@ -49,7 +50,7 @@ class _DefaultImportGroup(TyperGroup):
 
     def parse_args(self, ctx, args):
         if args and args[0] not in self.commands and args[0] not in _GROUP_FLAGS:
-            args = ["import", *args]
+            args = ["run", *args]
         return super().parse_args(ctx, args)
 
 
@@ -90,18 +91,22 @@ if get_lang() == ZH:
 app = typer.Typer(
     cls=_DefaultImportGroup,
     help=t("B站视频 -> 音频 + 关键帧 PDF，可直接拖进 NotebookLM、腾讯 ima 等知识库。\n\n"
-           "核心：bili2notebooklm convert <B站链接 或 BV号>（本地完成，无需登录）得到一个按播放顺序命名、"
-           "可直接上传的文件夹 <BV号>-upload。\n\n"
-           "可选：bili2notebooklm <B站链接 或 BV号>（即 import）自动新建 NotebookLM 笔记本并上传"
-           "（先登录一次 Google，首次运行会引导设置）。需要合并分P以满足来源数量上限时用 prepare。\n\n"
+           "最常用：bili2notebooklm <B站链接 或 BV号>。先在本地转换（不需要登录），得到按播放顺序命名、"
+           "可直接上传的文件夹 <BV号>-upload；之后在终端里会依次问你：要不要合并分P（文件超过来源上限时用，"
+           "合并结果放在其中的 merged 子文件夹）、要不要自动上传到 NotebookLM（默认不上传；登录只在你选择自动上传时才需要）。"
+           "多P视频推荐手动上传：更快、不会卡住。\n\n"
+           "只想转换：bili2notebooklm convert <链接>；明确要自动上传：bili2notebooklm import <链接>。\n\n"
            "多P（分P）视频默认处理全部分P；用 ?p=N 或 --part（8、8-27、1,3,5、1-3,7）只选一部分。",
            "Bilibili video -> audio + keyframe PDF, ready to drag into NotebookLM, Tencent ima or any other "
            "knowledge base.\n\n"
-           "Core: bili2notebooklm convert <Bilibili URL or BV id> (all local, no login) gives a ready-to-upload "
-           "folder <BV>-upload named in playback order.\n\n"
-           "Optional: bili2notebooklm <Bilibili URL or BV id> (that is import) creates a NotebookLM notebook and "
-           "uploads automatically (sign in to Google once; the first run guides you through setup). Use prepare "
-           "to merge parts to fit a source limit.\n\n"
+           "Most common: bili2notebooklm <Bilibili URL or BV id>. It converts locally first (no login) into a "
+           "ready-to-upload folder <BV>-upload named in playback order, then asks in the terminal whether to merge "
+           "parts (for when there are more files than the source limit; the result goes into its merged "
+           "subfolder) and whether to upload to NotebookLM automatically (default: no; you only sign in if you "
+           "choose automatic upload). For multi-part videos uploading by hand is recommended: faster and it "
+           "does not get stuck.\n\n"
+           "Only convert: bili2notebooklm convert <URL>; explicitly upload automatically: "
+           "bili2notebooklm import <URL>.\n\n"
            "Multi-part videos: all parts are processed unless you pick some with ?p=N or "
            "--part (8, 8-27, 1,3,5, 1-3,7)."),
     no_args_is_help=True,
@@ -344,11 +349,12 @@ class Frames(str, Enum):
                  "Convert locally (no login): audio + keyframe PDF in a ready-to-upload folder."),
     help=t("本地转换（核心功能，无需登录）：每个分 P 的音频 + 关键帧 PDF，并整理成一个可直接拖进 NotebookLM、"
            "腾讯 ima 或其它知识库的文件夹 <输出目录>/<BV号>-upload/（每个分 P 一个音频 + 一个 PDF，文件名自带分 P 序号和标题）。"
-           "自动上传（import）是可选的；需要合并文件以满足来源数量上限时用 prepare。",
+           "自动上传（import）是可选的；文件超过来源数量上限时用 prepare 合并（结果放进其中的 merged 子文件夹）。",
            "Convert locally (the core feature, no login): per part audio + keyframe PDF, plus ONE ready-to-upload "
            "folder <output>/<BV>-upload/ (one audio + one PDF per part, named with the part number and title) to "
            "drag into NotebookLM, Tencent ima or any other knowledge base. Automatic upload (import) is "
-           "optional; use prepare to merge files to fit a source limit."),
+           "optional; when there are more files than a source limit use prepare to merge them (the result goes into "
+           "its merged subfolder)."),
 )
 def convert(
     url: str = typer.Argument(..., help=_URL_HELP),
@@ -383,6 +389,12 @@ def convert(
     if as_json:
         sys.stdout.write(json.dumps(res, ensure_ascii=False) + "\n")
         return
+    _print_convert(res, with_folder=True)
+
+
+def _print_convert(res: dict, *, with_folder: bool) -> None:
+    if "parts" not in res:  # single-part legacy shape
+        res = {**res, "parts": [res], "part_count": 1}
     typer.echo(f"OK  {res['video_title']}  ({len(res['parts'])}/{res['part_count']} part(s))")
     typer.echo(f"  output : {res['output_dir']}")
     for r in res["parts"]:
@@ -395,21 +407,31 @@ def convert(
             typer.echo(f"       visual : {v['status']} - {v.get('reason', '')}")
     for w in res.get("warnings", []):
         typer.echo(f"  warning: {w}")
-    if res.get("upload_dir"):  # LAST: the folder path, then its file:// link
-        typer.echo("\n".join(uf.summary_lines(
-            {"files": res["upload_files"], "upload_dir": res["upload_dir"], "upload_dir_url": res["upload_dir_url"]},
-            tty=_is_tty())))
+    if with_folder and res.get("upload_dir"):  # LAST: the folder path, then its file:// link
+        _print_folder(res)
+
+
+def _print_folder(res: dict) -> None:
+    from bili2nb import uploadfolder as uf
+
+    typer.echo("\n".join(uf.summary_lines(
+        {"files": res["upload_files"], "upload_dir": res["upload_dir"], "upload_dir_url": res["upload_dir_url"]},
+        tty=_is_tty())))
 
 
 @app.command(
     "prepare",
-    short_help=t("无需登录：把分 P 合并到不超过来源上限，放进一个文件夹。",
-                 "No login: merge parts to fit a source limit, in one folder."),
-    help=t("无需登录：把分 P 合并成不超过来源数量上限的文件，放进一个文件夹自己拖进 NotebookLM。"
-           "分 P 不多、不需要合并时，直接用 convert 就有逐 P 的可上传文件夹。",
-           "No login: merge parts into at most as many files as a source limit allows and put them in ONE folder "
-           "to drag into NotebookLM yourself. When you do not need merging, convert already leaves a per-part "
-           "ready-to-upload folder."),
+    short_help=t("无需登录：转换后把相邻分 P 合并进 merged 子文件夹，自己拖进 NotebookLM。",
+                 "No login: convert, then merge adjacent parts into the merged subfolder to drag in yourself."),
+    help=t("无需登录：转换后，上传文件夹 <BV号>-upload 的根目录保留全部分 P 的单集文件（原样不动），"
+           "合并出来的文件（只含被合并过的）放进其中的 merged 子文件夹，使文件数不超过来源上限；"
+           "结尾会告诉你先传 merged 里的几个文件，再从哪个分 P 开始传根目录的文件。"
+           "分 P 不多、不需要合并时，直接用 convert 就够了。",
+           "No login: after converting, the root of the upload folder <BV>-upload keeps every part's own file "
+           "(untouched) and the merged files (only the parts that were merged) go into its merged subfolder so "
+           "the file count stays within the source limit; at the end it tells you to upload the files in merged "
+           "first and then the root files starting at which part. When you do not need merging, convert is "
+           "enough."),
 )
 def prepare_cmd(
     url: str = typer.Argument(..., help=_URL_HELP),
@@ -419,8 +441,9 @@ def prepare_cmd(
     audio_only: bool = typer.Option(False, "--audio-only", help=_AUDIO_ONLY_HELP),
     source_limit: str = typer.Option(
         None, "--source-limit", metavar="N",
-        help=t("上传文件夹里最多放多少个文件（默认 50 = NotebookLM 免费账号）。",
-               "Max number of files in the upload folder (default 50 = free NotebookLM account).")),
+        help=t("上传时最多放多少个来源（默认 50 = NotebookLM 免费账号）；merged 里的文件加上根目录里没被合并的文件不会超过它。",
+               "Max number of sources to upload (default 50 = free NotebookLM account); the files in merged plus "
+               "the root files that were not merged stay within it.")),
     max_file_mb: str = typer.Option(
         None, "--max-file-mb", metavar="N",
         help=t("单个文件最大多少 MB（默认 190；NotebookLM 自己的上限是 200）。",
@@ -513,15 +536,242 @@ def _guard(fn, as_json: bool):
         raise _fail(e, as_json) from None
 
 
+def _convert_phase(url: str, *, frames: str, output: Path | None, part: str | None, audio_only: bool,
+                   as_json: bool) -> dict:
+    """Local convert (+ the flat upload folder). Needs NO login and never imports any login code. Raises
+    typer.Exit (after printing) on failure. A seam on purpose: `import` runs it BEFORE the login check."""
+    from bili2nb import uploadfolder as uf
+    from bili2nb.batch import convert_parts
+    from bili2nb.config import default_output_root
+
+    try:
+        res = convert_parts(normalize_input(url), output_root=output, frames_mode=frames, part=part,
+                            audio_only=audio_only)
+    except KeyboardInterrupt:
+        raise _fail(Bili2nbError("INTERRUPTED", t("已中断，临时文件已清理，未生成不完整的产物。",
+                                                       "Interrupted. Temp files were removed; no incomplete output was left behind.")), as_json) from None
+    except Bili2nbError as e:
+        raise _fail(e, as_json) from None
+    uf.attach_to_convert_result(res, (output or default_output_root()).expanduser())
+    return res
+
+
+def _multi_part_warning(n_parts: int) -> str:
+    return t(f"提醒：这个视频有 {n_parts} 个分 P。多 P 视频建议手动上传：把上传文件夹里的文件直接拖进 NotebookLM 网页，"
+             "更快，也不会卡住或重复上传；自动上传在分 P 多时容易反复断线。",
+             f"Heads-up: this video has {n_parts} parts. For multi-part videos uploading by hand is recommended: "
+             "drag the files from the upload folder into the NotebookLM web page, which is faster and does not get "
+             "stuck or upload twice; automatic upload often drops the connection when there are many parts.")
+
+
+def _confirm_multi_part_upload(n_parts: int, interactive: bool) -> bool:
+    """Warn before automatic upload of several parts. Interactive: ask again (default no). Otherwise the user
+    already explicitly asked for the upload (--upload / import), so print the warning and go on."""
+    if n_parts <= 1:
+        return True
+    typer.echo(_multi_part_warning(n_parts), err=True)
+    if not interactive:
+        return True
+    return typer.confirm(t("仍要自动上传吗？", "Upload automatically anyway?"), default=False)
+
+
+def _upload_job(*, url, frames, output, part, audio_only, keep_files, force_new, merge_sources, source_limit,
+                as_json) -> dict:
+    """Login pre-check (inside the importer, with the one-time login offer) and the existing upload flow.
+    Converted files are reused from the cache; nothing is converted twice."""
+    def go():
+        return _make_importer().run(
+            normalize_input(url), frames_mode=frames, part=part, audio_only=audio_only,
+            output=str(output) if output else None, keep_files=keep_files, force_new=force_new,
+            merge_sources=merge_sources, source_limit=source_limit,
+        )
+
+    return _guard(go, as_json)
+
+
+DEFAULT_MERGE_LIMIT = 300  # NotebookLM per-notebook source limit of the paid plans; the prompt lets you change it
+
+
+def _prompt_number(label: str, default: str, validate):
+    """Ask until the answer passes `validate` (which raises Bili2nbError with a readable message)."""
+    while True:
+        raw = typer.prompt(label, default=default).strip()
+        try:
+            return validate(raw)
+        except Bili2nbError as e:
+            typer.echo(e.message, err=True)
+
+
+def _decide_merge(n_files: int, n_parts: int, *, merge: bool | None, source_limit: str | None,
+                  max_file_mb: str | None, interactive: bool) -> tuple[bool, str | None, str | None]:
+    """(do merge, source limit text, max file MB text). Parameters that were given are never asked again."""
+    from bili2nb import prepare as prep
+
+    explicit = merge is not None or source_limit is not None or max_file_mb is not None
+    if merge is False or n_files <= 1 or n_parts <= 1:  # a single part has nothing to merge with
+        return False, None, None
+    if explicit:
+        return True, source_limit, max_file_mb
+    if not interactive:
+        return False, None, None
+    typer.echo(t(f"当前上传文件夹里有 {n_files} 个文件。", f"The upload folder currently holds {n_files} file(s)."))
+    if n_files <= DEFAULT_MERGE_LIMIT:
+        typer.echo(t(f"没有超过 NotebookLM 每个笔记本 {DEFAULT_MERGE_LIMIT} 个来源的上限，无需合并。",
+                     f"That does not exceed NotebookLM's {DEFAULT_MERGE_LIMIT} sources per notebook, so no merging is needed."))
+        if not typer.confirm(t("仍要合并成更少的文件吗？", "Merge into fewer files anyway?"), default=False):
+            return False, None, None
+    elif not typer.confirm(t(f"超过了 {DEFAULT_MERGE_LIMIT} 个来源的上限，要把相邻分 P 合并吗？",
+                             f"That is over the {DEFAULT_MERGE_LIMIT}-source limit. Merge adjacent parts?"), default=True):
+        return False, None, None
+    limit = source_limit
+    if limit is None:
+        limit = str(_prompt_number(t("最多多少个来源（回车用默认值）", "Max number of sources (Enter for the default)"),
+                                   str(DEFAULT_MERGE_LIMIT), prep.validate_source_limit))
+    if max_file_mb is None:
+        max_file_mb = str(_prompt_number(t("单个文件最多多少 MB（回车用默认值）", "Max MB per file (Enter for the default)"),
+                                         "190", lambda v: (prep.parse_max_file_mb(v), v)[1]))
+    return True, limit, max_file_mb
+
+
+@app.command(
+    "run",
+    short_help=t("默认流程：转换（无需登录）→ 可选合并 → 可选自动上传。", "Default flow: convert (no login) -> optional merge -> optional upload."),
+    help=t("默认流程（直接写 bili2notebooklm <链接> 就是它）：1）本地转换，不需要登录，得到上传文件夹 <BV号>-upload；"
+           "2）问你要不要合并分 P（只在终端里问；合并结果放进其中的 merged 子文件夹，根目录的单集文件原样保留）；"
+           "3）问你要不要自动上传到 NotebookLM（默认不上传，登录只在你选择上传时才检查）。"
+           "已经用参数给出的选择不再询问；非交互运行（管道、--json）只转换，不合并也不上传，除非参数明确要求。",
+           "Default flow (just write bili2notebooklm <URL>): 1) convert locally, no login, into the upload folder "
+           "<BV>-upload; 2) ask whether to merge parts (terminal only; the result goes into its merged subfolder "
+           "and the per-part files in the root stay as they are); 3) ask whether to upload to NotebookLM "
+           "automatically (default: no; the login is only checked if you choose to upload). Choices already "
+           "given as options are not asked again; a non-interactive run (pipe, --json) only converts and "
+           "neither merges nor uploads unless options explicitly say so."),
+)
+def run_cmd(
+    url: str = typer.Argument(..., help=_URL_HELP),
+    frames: Frames = typer.Option(Frames.auto, "--frames", help=_FRAMES_HELP),
+    output: Path = typer.Option(None, "--output", help=_OUTPUT_ROOT_HELP),
+    part: str = typer.Option(None, "--part", metavar="SPEC", help=_PART_HELP + _ALL_PARTS),
+    audio_only: bool = typer.Option(False, "--audio-only", help=_AUDIO_ONLY_HELP),
+    merge: bool = typer.Option(
+        None, "--merge/--no-merge",
+        help=t("合并 / 不合并相邻分 P（结果放进上传文件夹里的 merged 子文件夹）。不写就在终端里问。",
+               "Merge / do not merge adjacent parts (the result goes into the merged subfolder of the upload "
+               "folder). Omit it to be asked in the terminal.")),
+    source_limit: str = typer.Option(
+        None, "--source-limit", metavar="N",
+        help=t("合并时最多多少个来源（默认 300）。给了它就视为要合并。",
+               "Max number of sources when merging (default 300). Giving it means you want to merge.")),
+    max_file_mb: str = typer.Option(
+        None, "--max-file-mb", metavar="N",
+        help=t("合并时单个文件最多多少 MB（默认 190；NotebookLM 自己的上限是 200）。给了它就视为要合并。",
+               "Max MB per file when merging (default 190; NotebookLM's own limit is 200). Giving it means you want to merge.")),
+    upload: bool = typer.Option(
+        None, "--upload/--no-upload",
+        help=t("自动上传 / 不上传到 NotebookLM（需要登录 Google）。不写就在终端里问（默认不上传）。",
+               "Upload / do not upload to NotebookLM automatically (needs a Google sign-in). Omit it to be asked "
+               "in the terminal (default: no).")),
+    keep_files: bool = typer.Option(False, "--keep-files", help=t("上传成功后保留本地音频和 PDF。", "Keep local audio/PDF after a successful upload.")),
+    force_new: bool = typer.Option(False, "--force-new", help=t("上传时为这个视频再建一个笔记本。", "When uploading, create another notebook for this video.")),
+    merge_sources: bool = typer.Option(
+        False, "--merge-sources",
+        help=t("仅自动上传时：把相邻分 P 合并成尽量少的来源（与 import 的同名参数相同）。",
+               "Only for automatic upload: merge consecutive parts into the fewest sources (same as import's option).")),
+    as_json: bool = typer.Option(False, "--json", help=_JSON_HELP),
+):
+    from bili2nb import prepare as prep
+    from bili2nb import uploadfolder as uf
+
+    interactive = _is_tty() and not as_json
+    _require_tools_first(as_json)
+    try:
+        if merge is False and (source_limit is not None or max_file_mb is not None):
+            raise Bili2nbError("INVALID_URL", t("--no-merge 不能和 --source-limit / --max-file-mb 同时使用。",
+                                                "--no-merge cannot be combined with --source-limit / --max-file-mb."))
+        if source_limit is not None:
+            prep.validate_source_limit(source_limit)
+        prep.parse_max_file_mb(max_file_mb)
+    except Bili2nbError as e:
+        raise _fail(e, as_json) from None
+
+    # 1. convert locally: no login check, no first-run setup question
+    res = _convert_phase(url, frames=frames.value, output=output, part=part, audio_only=audio_only, as_json=as_json)
+    n_parts = len(res.get("parts") or [1])
+    if not as_json:
+        _print_convert(res, with_folder=False)
+
+    # 2. optional merge into <BV>-upload/merged
+    out_root = (output or config.default_output_root()).expanduser()
+    merged: dict = {"merged_dir": None, "merged_files": [], "merged_count": 0}
+    n_files = len(res.get("upload_files") or [])
+    if res.get("upload_dir"):
+        do_merge, lim_text, mb_text = _decide_merge(
+            n_files, n_parts, merge=merge, source_limit=source_limit, max_file_mb=max_file_mb, interactive=interactive)
+        if do_merge:
+            try:
+                limit = prep.validate_source_limit(lim_text if lim_text is not None else DEFAULT_MERGE_LIMIT)
+                merged = prep.merge_upload_folder(
+                    out_root, res["video_id"], res["video_title"], res.get("part_count") or n_parts,
+                    source_limit=limit, max_file_bytes=prep.parse_max_file_mb(mb_text),
+                    merge=n_files <= limit, log=lambda m: typer.echo(m, err=True),
+                    current=[p for p in (uf.part_from_result(r, res["video_title"]) for r in res.get("parts") or [])
+                             if p])
+            except Bili2nbError as e:
+                raise _fail(e, as_json) from None
+            merged["part_count"] = res.get("part_count") or n_parts
+            if not as_json:
+                lines = prep.guidance_lines(merged) or [t(
+                    f"没有需要合并的分 P（{n_files} 个文件已不超过上限 {limit}）。",
+                    f"Nothing to merge ({n_files} file(s) are already within the limit of {limit}).")]
+                typer.echo("\n".join(lines))
+                if merged["merged_dir"]:
+                    typer.echo(t("合并文件夹：", "Merged folder: ") + merged["merged_dir"])
+
+    # 3. optional upload (the ONLY place that may touch login code)
+    if upload is None:
+        want_upload = interactive and typer.confirm(
+            t("要现在自动上传到 NotebookLM 吗？（需要先登录 Google；不上传的话直接手动拖文件即可）",
+              "Upload to NotebookLM automatically now? (needs a Google sign-in; otherwise just drag the files in by hand)"),
+            default=False)
+    else:
+        want_upload = upload
+    if want_upload and not _confirm_multi_part_upload(n_parts, interactive):
+        want_upload = False
+    job = None
+    if want_upload:
+        _ensure_setup(interactive)
+        job = _upload_job(url=url, frames=frames.value, output=output, part=part, audio_only=audio_only,
+                          keep_files=keep_files, force_new=force_new, merge_sources=merge_sources,
+                          source_limit=source_limit, as_json=as_json)
+    if as_json:
+        extra = {"merged": bool(merged["merged_count"]), "merged_dir": merged["merged_dir"],
+                 "merged_file_count": merged["merged_count"],
+                 "merged_files": [f["name"] for f in merged["merged_files"]], "uploaded": job is not None}
+        # after an upload the object is the import job (as `import --json` prints it); otherwise the convert result
+        out = {**job, **extra} if job is not None else {**res, **extra}
+        if job is not None:
+            for k in ("upload_dir", "upload_dir_url"):
+                out.setdefault(k, res.get(k))
+        sys.stdout.write(json.dumps(out, ensure_ascii=False, default=str) + "\n")
+        return
+    if job is not None:
+        _print_job(job)
+    elif res.get("upload_dir"):
+        _print_folder(res)
+
+
 @app.command(
     "import",
-    short_help=t("可选：自动新建 NotebookLM 笔记本并上传，等到 READY。",
-                 "Optional: create a NotebookLM notebook, upload and wait until READY."),
-    help=t("可选：转换后自动新建 NotebookLM 笔记本并上传，等到 READY（需要先登录一次 Google）。"
+    short_help=t("明确要自动上传：转换后新建 NotebookLM 笔记本并上传，等到 READY。",
+                 "Explicit automatic upload: convert, create a NotebookLM notebook, upload, wait until READY."),
+    help=t("明确要自动上传：先本地转换（不需要登录），再检查登录、新建 NotebookLM 笔记本并上传，等到 READY"
+           "（需要先登录一次 Google）。这个命令不会再问要不要合并或上传；多 P 视频会先给出手动上传更稳的提醒。"
            "只想要可直接上传的文件夹时用 convert（无需登录）；上传失败时也可以从 <BV号>-upload 文件夹手动上传。",
-           "Optional: convert, then create a NEW NotebookLM notebook, upload and wait until READY (needs a one-time "
-           "Google sign-in). Use convert (no login) when you only want the ready-to-upload folder; if an upload "
-           "fails you can also upload by hand from the <BV>-upload folder."),
+           "Explicit automatic upload: convert locally first (no login), then check the login, create a NEW "
+           "NotebookLM notebook, upload and wait until READY (needs a one-time Google sign-in). It does not ask "
+           "about merging or uploading; for multi-part videos it first warns that uploading by hand is more "
+           "reliable. Use convert (no login) when you only want the ready-to-upload folder; if an upload fails you "
+           "can also upload by hand from the <BV>-upload folder."),
 )
 def import_(
     url: str = typer.Argument(..., help=_URL_HELP),
@@ -556,17 +806,26 @@ def import_(
     ),
     as_json: bool = typer.Option(False, "--json", help=_JSON_HELP),
 ):
+    from bili2nb import planner
+
     _require_tools_first(as_json)
-    _ensure_setup(sys.stdin.isatty() and sys.stdout.isatty() and not as_json)
-
-    def go():
-        return _make_importer().run(
-            normalize_input(url), frames_mode=frames.value, part=part, audio_only=audio_only,
-            output=str(output) if output else None, keep_files=keep_files, force_new=force_new,
-            merge_sources=merge_sources, source_limit=source_limit,
-        )
-
-    _emit(_guard(go, as_json), as_json)
+    try:
+        planner.parse_source_limit(source_limit)  # a bad value fails before any download
+    except Bili2nbError as e:
+        raise _fail(e, as_json) from None
+    interactive = _is_tty() and not as_json
+    # conversion needs no login: it comes FIRST; the login check and the setup question come after it
+    res = _convert_phase(url, frames=frames.value, output=output, part=part, audio_only=audio_only, as_json=as_json)
+    if not _confirm_multi_part_upload(len(res.get("parts") or [1]), interactive):
+        typer.echo(t("已取消自动上传；转换好的文件在上传文件夹里，可手动拖进 NotebookLM：",
+                     "Automatic upload cancelled; the converted files are in the upload folder, drag them into NotebookLM by hand:"))
+        if res.get("upload_dir"):
+            _print_folder(res)
+        return
+    _ensure_setup(interactive)
+    _emit(_upload_job(url=url, frames=frames.value, output=output, part=part, audio_only=audio_only,
+                      keep_files=keep_files, force_new=force_new, merge_sources=merge_sources,
+                      source_limit=source_limit, as_json=as_json), as_json)
 
 
 _JOB_ID_HELP = t("任务 ID", "Job id")

@@ -231,21 +231,24 @@ def _prepare(f, **kw):
                                   convert_fn=f.convert, sleep=lambda s: None, backoff_base=1.0, **kw)
 
 
-def test_convert_replaces_a_prepare_merged_set_and_prepare_replaces_it_back(fake, fake_merge):
+def test_prepare_keeps_the_root_and_puts_only_merged_files_in_merged(fake, fake_merge):
     _prepare(fake, source_limit=4)
-    merged = listing(fake.up)
-    assert any("P001-P003" in n for n in merged) and len(merged) == 4
-    convert(fake)
-    assert len(listing(fake.up)) == 12 and not any("-" in n.split(" ")[0] for n in listing(fake.up))
-    _prepare(fake, source_limit=4)
-    assert listing(fake.up) == merged
+    assert len(listing(fake.up)) == 13 and "merged" in listing(fake.up)  # 12 per-part files + the folder
+    assert not any(n.startswith("P001-") for n in listing(fake.up))
+    merged = sorted(p.name for p in (fake.up / "merged").iterdir())
+    assert len(merged) == 4 and all(n.startswith(("P001-P003", "P004-P006")) for n in merged)
+    convert(fake)  # a plain convert never touches merged/
+    assert sorted(p.name for p in (fake.up / "merged").iterdir()) == merged
+    assert len(listing(fake.up)) == 13
+    _prepare(fake, source_limit=4)  # re-merging gives the same set, not a doubled one
+    assert sorted(p.name for p in (fake.up / "merged").iterdir()) == merged
 
 
 def test_prepare_per_part_and_convert_agree_on_names(fake):
     _prepare(fake)
     a = listing(fake.up)
     convert(fake)
-    assert listing(fake.up) == a
+    assert listing(fake.up) == a and "merged" not in a
 
 
 # ------------------------------------------------------------------------- never touch unknown files
@@ -369,8 +372,9 @@ def test_clean_partial_removes_only_entries_whose_parts_were_all_removed(fake, f
         [f"P00{i} 第{i}集.m4a" for i in range(3, 7)] + [f"P00{i} 第{i}集.pdf" for i in range(3, 7)])
     # a merged file that spans a removed and a kept part stays
     _prepare(fake, source_limit=4)
-    assert uf.remove_entries(fake.up, fake.out, parts={1, 2}) == 0
-    assert uf.remove_entries(fake.up, fake.out, parts={1, 2, 3}) == 2  # the P001-P003 audio + pdf
+    assert uf.remove_entries(fake.up, fake.out, parts={1, 2}) == 4  # the root files of P1, P2 only
+    assert len(list((fake.up / "merged").iterdir())) == 4
+    assert uf.remove_entries(fake.up, fake.out, parts={1, 2, 3}) == 2 + 2  # P003 root files + merged P001-P003
 
 
 def test_clean_ignores_a_folder_that_is_a_symlink_or_outside_the_root(fake, tmp_path):

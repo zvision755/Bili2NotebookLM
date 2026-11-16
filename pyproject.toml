@@ -43,6 +43,7 @@ testpaths = ["tests"]
 markers = [
   "live: real network / NotebookLM tests, opt-in via --live",
   "real_chunked: exercise the real chunked-upload install path (no fake bypass)",
+  "real_convert_phase: run the real local convert phase of import / the default flow (with fake downloader)",
 ]
 
 [tool.ruff]
