@@ -4,15 +4,15 @@
 
 [![CI](https://github.com/zvision755/Bili2NotebookLM/actions/workflows/ci.yml/badge.svg)](https://github.com/zvision755/Bili2NotebookLM/actions/workflows/ci.yml)
 
-Turn a public Bilibili video into audio + a keyframe PDF you can feed straight into NotebookLM, Tencent ima or any other knowledge base. **The core is `convert`** (all local, no Google sign-in):
+Turn a public Bilibili video into audio + a keyframe PDF you can feed straight into NotebookLM, Tencent ima or any other knowledge base. **Give the command a URL or a BV id and it starts converting right away** (all local, no Google sign-in):
 
 ```
-bili2nb convert <Bilibili URL or BV id>
+bili2nb <Bilibili URL or BV id>
 ```
 
 It downloads the audio, picks key frames into a PDF and finishes with **one folder**, `<output>/<BV id>-upload/`: one audio (`P113 Part title.m4a`) and one PDF (`P113 Part title.pdf`) per part, named so they sort in playback order. Drag the whole folder into NotebookLM, ima or any other knowledge base (no opening one sub-folder per part, no renaming). The last two lines printed are the folder's path and its `file://` link.
 
-**Automatic upload is optional**: once you have signed in to Google on this computer, `bili2nb <Bilibili URL or BV id>` (that is `import`) also **creates a new notebook** for you, uploads the sources, waits until NotebookLM has processed them (READY) and prints the notebook link. When you need to merge parts into fewer files to fit a source limit, use `prepare` (below).
+After converting, in a terminal it asks you two things (either can simply be skipped): **whether to merge parts** (for when there are more files than a NotebookLM notebook's source limit; the merged files go into a `merged` subfolder of that folder, the per-part files in the root stay as they are, and you are told what to upload first and from which part to continue), and **whether to upload automatically** to NotebookLM (default: no). **Signing in to Google and automatic upload are both optional**: only if you choose automatic upload does it check the sign-in (and guide you through it), then create a notebook, upload, wait for READY and print the notebook link. A non-terminal run (pipe, `--json`) only converts and neither merges nor uploads unless options explicitly ask for it. `bili2nb convert <URL>` only converts (asks nothing) and `bili2nb import <URL>` explicitly asks for the automatic upload.
 
 **Multi-part videos are processed in full by default**: every part gets its own audio and PDF; with automatic upload all parts go into **one** notebook. NotebookLM does the transcription and summarising itself; nothing runs locally (no Whisper, no LLM calls).
 
@@ -108,8 +108,9 @@ bili2nb setup                                         # signing in to Google nee
 ### After installing
 
 ```bash
-bili2nb <Bilibili URL or BV id>   # import straight into your NotebookLM (the command can also be written bili2notebooklm)
-bili2nb convert <URL or BV id>    # core: audio + keyframe PDF locally, plus a ready-to-upload folder; no Google sign-in needed
+bili2nb <Bilibili URL or BV id>   # convert (no sign-in), then ask whether to merge and whether to upload (the command can also be written bili2notebooklm)
+bili2nb convert <URL or BV id>    # only convert: audio + keyframe PDF in a ready-to-upload folder; asks nothing
+bili2nb import <URL or BV id>     # explicitly upload to NotebookLM automatically (converts first, then checks the sign-in)
 bili2nb doctor                    # check the environment any time; --online makes one real call to NotebookLM
 bili2nb --version                 # print the version and build (commit, date): which build is installed
 ```
@@ -148,14 +149,20 @@ bili2notebooklm BV1VV4y1V7Pz?p=3                                # only part 3 (a
 bili2notebooklm --json --keep-files BV1VV4y1V7Pz                # options may come first
 ```
 
-Giving a URL / BV id directly is the same as `import`: download the audio, build the keyframe PDF, **create a new notebook**, upload, wait for READY and print the notebook link. Running it again for the same video returns the original notebook instead of creating another.
+Giving a URL / BV id directly (since 2026-11-16) is a three-step flow, "convert first, merging and uploading optional":
+
+1. **Convert**: download the audio, build the keyframe PDF, get the upload folder `<output>/<BV id>-upload/`. This step does **not check the sign-in and does not run the first-time setup**, so a first run is never sent off to sign in.
+2. **Ask whether to merge** (terminal only, and only with more than one part): it first shows how many files there are now. You can skip; if you merge you can enter "max number of sources" (default 300) and "max MB per file" (default 190), Enter takes the default. If the file count is already within the limit it says "no merging needed" and you can still insist on merging into fewer files.
+3. **Ask whether to upload automatically** (terminal only, default: no): if you skip, it only prints the folder path and its clickable link; only if you choose upload does it check the sign-in (guiding you through it if needed) and upload. With more than one part it first warns "for multi-part videos upload by hand" and asks you to confirm once more (default: no).
+
+Choices already given as options are not asked again: `--merge` / `--no-merge`, `--source-limit N`, `--max-file-mb N` (giving either of the last two means you want to merge), `--upload` / `--no-upload`. The `--json` output carries `upload_dir`, `merged`, `merged_dir`, `merged_file_count`, `uploaded` and so on. For an automatic upload with no questions use `bili2nb import <URL>` (it converts first, then checks the sign-in; with many parts it asks once in a terminal, and outside a terminal it only prints the warning and goes on). Uploading the same video again returns the original notebook instead of creating another.
 
 ### Multi-part videos
 
-> **Recommendation: for videos with many parts (dozens or more), upload by hand.** Run `bili2nb convert <URL or BV id>`, then drag the files in the generated `<BV id>-upload` folder into the NotebookLM web page (see "Core: convert locally" below). In real use, the automatic upload of a 120-part video kept losing its connection once the notebook held 170+ sources and could not resume, while dragging the remaining files in by hand was fast and did not stall. The automatic upload (`bili2nb <URL>`) suits single videos or videos with few parts.
+> **Recommendation: for videos with many parts (dozens or more), upload by hand.** Run `bili2nb <URL or BV id>` (or `bili2nb convert <URL or BV id>`), skip the "upload automatically?" question, then drag the files in the generated `<BV id>-upload` folder into the NotebookLM web page (see "Convert" below). In real use, the automatic upload of a 120-part video kept losing its connection once the notebook held 170+ sources and could not resume, while dragging the remaining files in by hand was fast and did not stall. The automatic upload (`bili2nb import <URL>`, or choosing upload in the default flow) suits single videos or videos with few parts.
 
 ```bash
-bili2nb BV1xxxxxxxxx            # no part given: all parts of the video, ONE notebook
+bili2nb BV1xxxxxxxxx            # no part given: convert all parts of the video (then optional merge, optional upload; an upload makes ONE notebook)
 bili2nb "BV1xxxxxxxxx?p=3"      # only P3 (p in the link wins over --part)
 bili2nb BV1xxxxxxxxx --part 3   # same
 bili2nb BV1xxxxxxxxx --part 8-27     # only P8 to P27 (20 parts), still ONE notebook
@@ -209,7 +216,7 @@ bili2nb BV1xxxxxxxxx --part 8-27 --merge-sources
 
 ### First use: work directory and Google sign-in
 
-The first time you run it in a terminal it guides you (you can also run `bili2notebooklm setup` any time):
+**Signing in is only needed for automatic upload.** The first time you run `bili2nb import ...` (or choose automatic upload in the default flow) it guides you, right after the conversion (you can also run `bili2notebooklm setup` any time); if you only convert, merge and upload by hand you never need this step:
 
 1. **Work directory**: holds job records and temporary files. Press Enter for the default location, or type another path:
    - macOS default: `~/Library/Application Support/Bili2NotebookLM`
@@ -227,7 +234,7 @@ The first time you run it in a terminal it guides you (you can also run `bili2no
 
 Non-terminal environments (scripts / `--json`) never prompt; a missing sign-in returns the error code `AUTH_REQUIRED`.
 
-### Core: convert locally and get a ready-to-upload folder (`convert`, no Google sign-in)
+### Convert: get a ready-to-upload folder (`convert`, or step 1 of the default flow; no Google sign-in)
 
 ```bash
 bili2notebooklm convert BV1VV4y1V7Pz --output ./out      # cache: ./out/<BV id>/P01_Title/{audio.m4a, keyframes.pdf, manifest.json}
@@ -239,26 +246,31 @@ bili2notebooklm convert BV1VV4y1V7Pz --output ./out      # cache: ./out/<BV id>/
 - One audio `P113 Part title.m4a` per part, plus `P113 Part title.pdf` when the part has a keyframe PDF; **never merged**, numbers are zero-padded (at least 3 digits) so sorting by name is playback order; single-part videos work the same way.
 - Real files (hardlinks, copies when links are not possible; never symlinks), so deleting either side never damages the other.
 - **Cumulative**: it lists every part of this BV that is currently converted OK in the cache, not just the ones you selected this time. `--part 1-50` followed by `--part 51-120` leaves all 120 in the folder.
-- A rerun replaces only the files **it created itself** (listed in a hidden `.bili2nb-upload.json`, which also carries the Hidden attribute on Windows so Explorer does not show it by default); when you drag files into a knowledge base just select the audio and PDF files: `.bili2nb-upload.json` is bili2nb's own record and is not meant for upload. Anything else you put there is never removed or overwritten (a name clash gets a ` (2)` suffix). If the folder holds a merged set written by `prepare`, `convert` replaces it with the per-part set; running `prepare` afterwards replaces that with its planned set.
+- A rerun replaces only the files **it created itself** (listed in a hidden `.bili2nb-upload.json`, which also carries the Hidden attribute on Windows so Explorer does not show it by default); when you drag files into a knowledge base just select the audio and PDF files: `.bili2nb-upload.json` is bili2nb's own record and is not meant for upload. Anything else you put there is never removed or overwritten (a name clash gets a ` (2)` suffix). The root always holds the full per-part set; merged files live in the `merged/` subfolder (next section), which `convert` does not touch.
 - A problem building this folder is only a warning: `convert` still succeeds (exit code 0) and the cache is intact. To skip it add `--no-upload-folder`. `--json` gains `upload_dir`, `upload_dir_url` and `upload_files` (name, path, size); the existing fields are unchanged.
 
-After the local convert stage and before any upload, `import` builds the same folder (its path is mentioned once in the log); if the upload fails, the error tells you the files can be uploaded by hand from that folder. When a successful import cleans its local files, the matching files in the folder go too (see "What happens to local files" below).
+`import` does the same local conversion and builds the same folder first, and only then checks the sign-in; if the upload fails, the error tells you the files can be uploaded by hand from that folder. When a successful import cleans its local files, the matching files in the folder (including those in `merged/`) go too (see "What happens to local files" below).
 
 Other options: `--part N|a-b|a,b,c`, `--frames auto|slides|scene|none`, `--audio-only`, `--keep-files`, `--force-new` (create another notebook for the same video); `import` only: `--merge-sources` (see above).
 
-### Merge into fewer files and upload by hand (`prepare`, no Google sign-in)
+### Merge into fewer files and upload by hand (the `merged` subfolder; `prepare`, no Google sign-in)
 
-`convert` gives one file per part and never merges. If your account has a source limit (a free NotebookLM account: 50) and there are too many parts, use `prepare` to merge them to fit (you still drag the files in yourself, or delete some first):
+A NotebookLM notebook has a source limit (free account 50, paid accounts 300). One audio plus one PDF per part means 370 files for a 185-part video, which cannot all be dragged in. Use the "merge" step of the default flow (`bili2nb <URL>`, or the options `--merge --source-limit 300`), or `prepare` on its own:
 
 ```bash
 bili2notebooklm prepare BV1VV4y1V7Pz [--part 1-20] [--source-limit 50] [--max-file-mb 190] [--merge-sources] [--json]
 ```
 
-It converts locally (sharing the cache with `convert`), then plans with the same planner `import` uses and writes ONE folder, `<output>/<BV id>-upload/`: at most `--source-limit` files (default 50 = a free account; raise or lower it to match yours), each at most `--max-file-mb` (default 190; NotebookLM's own limit is 200). If everything fits you get one audio and one PDF per part; otherwise aligned balanced groups (audio and PDF share the same group boundaries). `--merge-sources` merges into as few files as possible. Names sort in playback order, e.g. `P008 Title.m4a`, `P001-P013 Title.pdf`; they are real files (hardlinks or copies, never symlinks), so deleting any of them never damages the local cache.
+The result is the same folder, `<output>/<BV id>-upload/`:
 
-The last two lines printed are the folder's path and its `file://` link: Cmd-click in macOS Terminal (Ctrl-click in Windows Terminal) opens it. Then open NotebookLM, create a notebook and drag the files in. A rerun rebuilds the folder: it removes only the files the previous run created (listed in a hidden `.bili2nb-upload.json`) and never touches anything else you put there.
+- **The root**: every part's own file, kept as it is, nothing deleted or renamed.
+- **`merged/`**: **only files that were merged** (parts that were not merged are not copied in). For example 185 parts with a limit of 300: the first 70 parts are merged in pairs, so `merged/` holds 35 audio + 35 PDF files, and the 230 files of P071 to P185 in the root stay unchanged.
+- At the end it tells you how to upload: **first drag the 70 files in `merged/` into NotebookLM, then, from the root, drag P071 and everything after it (230 files)**; 300 files in total, within the limit. The root files of P001-P070 are not needed (they are inside the merged files).
+- Each merged file is at most `--max-file-mb` (default 190; NotebookLM's own limit is 200). Merging uses aligned balanced groups (audio and PDF share the same boundaries). Names sort in playback order, e.g. `P001-P002 Title.m4a`.
+- Merging again with other options first clears the old `merged/` content, so old and new files never mix; the files in `merged/` are listed in the hidden `.bili2nb-upload.json` too, `bili2nb clean` knows them, and files you put there yourself are never touched.
+- When the file count is already within the limit the default flow says "no merging needed" (you can still insist on merging into fewer); `prepare` makes no `merged/` when everything fits, just drag the root files.
 
-`prepare` neither reads nor creates any sign-in state and never touches the jobs database, so it works on a computer that never signed in. Prefer `import` when you want automatic upload and waiting until the sources are ready.
+`prepare`'s `--source-limit` defaults to 50 (free account) while the default flow's merge defaults to 300; adjust either to match your account. `--merge-sources` merges into as few files as possible. The last two lines printed are the folder's path and its `file://` link: Cmd-click in macOS Terminal (Ctrl-click in Windows Terminal) opens it. `prepare` and the merge step neither read nor create any sign-in state and never touch the jobs database, so they work on a computer that never signed in.
 
 > Windows note: the default folder, the ffmpeg hint and the sign-in flow are adapted for Windows, but the project has so far only been verified for real on macOS; please report problems you hit on Windows.
 
@@ -343,7 +355,7 @@ For rate limiting and network errors the tool retries automatically up to 8 time
 
 ### Sign-in expired (AUTH_REQUIRED, exit code 20)
 
-`convert` is unaffected; `import` checks the sign-in before downloading and reports `AUTH_REQUIRED`. Fix:
+`bili2nb <URL>` (the default flow when you do not choose upload) and `convert` are unaffected; `import` (or choosing automatic upload) checks the sign-in after the conversion and reports `AUTH_REQUIRED`; the converted files are still there, ready to upload by hand. Fix:
 
 ```bash
 bili2notebooklm auth login --browser chrome
@@ -368,7 +380,7 @@ bili2notebooklm retry <job_id>       # or simply import again
 
 - **Google sign-in**: done by you in the browser; pasting cookies by hand is neither needed nor accepted. The signed-in state is stored by `notebooklm-py` in `~/.notebooklm/profiles/<profile>/storage_state.json` (Windows: `%USERPROFILE%\.notebooklm\...`; the `NOTEBOOKLM_HOME` environment variable changes the location). That file is effectively your login credential: **this tool does not read its contents, print or copy it**, and there are no cookies in the job database or the `--json` output.
 - **Bilibili**: only public videos are processed, and the download uses no login information.
-- **Expired sign-in**: `import` reports `AUTH_REQUIRED` (exit code 20) before downloading; `convert` is unaffected. Run `bili2nb setup` (or `bili2nb auth login`) to sign in again, then `bili2nb retry <job_id>`.
+- **Expired sign-in**: `import` (or choosing automatic upload in the default flow) reports `AUTH_REQUIRED` (exit code 20) after the conversion and before uploading; `convert` and the default flow without upload are unaffected. Run `bili2nb setup` (or `bili2nb auth login`) to sign in again, then `bili2nb retry <job_id>`.
 - **Never commit or share**: `~/.notebooklm/`, `storage_state*.json`, `*cookies*`, `.env*`, `jobs.sqlite`, the work directory, downloaded audio / video, generated PDFs, logs, screenshots containing real notebook links. `.gitignore` covers them and there is an automated test.
 - See [SECURITY.md](SECURITY.md) for vulnerability reporting, credential protection and the risks of an unofficial API.
 

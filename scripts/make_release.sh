@@ -98,12 +98,13 @@ Bili2NotebookLM 一键安装（macOS，Apple 芯片 / Intel）  源码版本 @RE
     （想直接指定工作目录：加 --work-dir 目录；只看计划不安装：加 --dry-run）
 装完后：bili2nb setup（登录 Google，用系统 Chrome/Edge，不下载浏览器）
         已经在安装时设了工作目录的，用 bili2nb auth login 只做登录即可。
-使用：bili2nb convert <B站链接或BV号>（核心功能，不需要登录 Google）：生成一个可直接拖进 NotebookLM、
+使用：bili2nb <B站链接或BV号>：先转换（不需要登录 Google），生成一个可直接拖进 NotebookLM、
   腾讯 ima 或其它知识库的文件夹，每个分 P 一个音频 + 一个 PDF；末尾两行是文件夹的路径和链接（按住 Cmd/Ctrl 点击可打开）。
-  自动上传是可选的（需要登录 Google）：bili2nb <B站链接或BV号>
-  多 P 视频（几十集以上）建议用 convert 生成文件夹后自己拖进去：更快，也不会卡在中途。
+  转换后会在终端里问：要不要合并分 P（结果放进文件夹里的 merged 子文件夹）、要不要自动上传（默认不上传；
+  登录 Google 只在你选自动上传时才需要）。只想转换用 bili2nb convert <链接>；明确要自动上传用 bili2nb import <链接>。
+  多 P 视频（几十集以上）建议转换后选"不自动上传"，自己把文件夹里的文件拖进去：更快，也不会卡在中途。
 确认装的是哪一版：bili2nb --version（应显示 @REV@ 开头的提交号）
-文件数超过知识库的来源数量上限时：bili2nb prepare <B站链接或BV号>，把分 P 合并成更少的文件（同样不登录 Google）。
+文件数超过知识库的来源数量上限时：在上面的合并提问里选合并（或 bili2nb prepare <B站链接或BV号>），合并出的文件放在文件夹的 merged 子文件夹里，根目录的单集文件原样保留（同样不登录 Google）。
 卸载：sh install.sh --uninstall（不删工作目录和 Google 登录状态；会删掉安装器下载的 ffmpeg 文件夹）
 
 ffmpeg：电脑上没有 ffmpeg 时，安装器会自己下载（不需要 Homebrew）：来自 ffmpeg.martin-riedl.de 的
@@ -128,13 +129,15 @@ Or, in Terminal, from this folder:
     (to set the work directory directly add --work-dir DIR; to only see the plan add --dry-run)
 After installing: bili2nb setup   (signs in to Google using your own Chrome/Edge; no browser is downloaded)
         If you already set the work directory during the install, bili2nb auth login does just the sign-in.
-Use:       bili2nb convert <Bilibili URL or BV id>   (the core feature, no Google sign-in): builds a folder you can drag
+Use:       bili2nb <Bilibili URL or BV id>   converts first (no Google sign-in) into a folder you can drag
            straight into NotebookLM, Tencent ima or any other knowledge base, one audio + one PDF per part; the last two
            lines name the folder (path and link; Cmd/Ctrl-click opens it).
-           Automatic upload is optional (needs the Google sign-in): bili2nb <Bilibili URL or BV id>
-           Many-part videos (dozens of parts): run convert and drag the folder in yourself; faster, does not stall.
+           It then asks in the terminal whether to merge parts (the result goes into a merged subfolder) and whether to
+           upload automatically (default: no; you only sign in to Google if you choose upload). To only convert use
+           bili2nb convert <URL>; to explicitly upload automatically use bili2nb import <URL>.
+           Many-part videos (dozens of parts): convert, answer "no" to the upload question and drag the folder in yourself; faster, does not stall.
 Which build is installed: bili2nb --version (the commit shown should start with @REV@)
-Too many files for a source limit? bili2nb prepare <URL or BV id> merges parts into fewer files (also no Google sign-in).
+Too many files for a source limit? Answer yes to the merge question (or use bili2nb prepare <URL or BV id>): the merged files go into the merged subfolder and the per-part files in the root stay as they are (also no Google sign-in).
 Uninstall: sh install.sh --uninstall   (keeps the work directory and your Google sign-in;
            removes the ffmpeg folder the installer downloaded)
 
@@ -161,12 +164,13 @@ Bili2NotebookLM 一键安装（Linux，x86_64 / aarch64；未真实验证）  �
     它只记录这个目录，不会登录；不加则使用系统默认位置。
 装完后：bili2nb setup（登录 Google，用系统 Chrome/Edge，不下载浏览器）
         已经在安装时设了工作目录的，用 bili2nb auth login 只做登录即可。
-使用：bili2nb convert <B站链接或BV号>（核心功能，不需要登录 Google）：生成一个可直接拖进 NotebookLM、
+使用：bili2nb <B站链接或BV号>：先转换（不需要登录 Google），生成一个可直接拖进 NotebookLM、
   腾讯 ima 或其它知识库的文件夹，每个分 P 一个音频 + 一个 PDF；末尾两行是文件夹的路径和链接（按住 Cmd/Ctrl 点击可打开）。
-  自动上传是可选的（需要登录 Google）：bili2nb <B站链接或BV号>
-  多 P 视频（几十集以上）建议用 convert 生成文件夹后自己拖进去：更快，也不会卡在中途。
+  转换后会在终端里问：要不要合并分 P（结果放进文件夹里的 merged 子文件夹）、要不要自动上传（默认不上传；
+  登录 Google 只在你选自动上传时才需要）。只想转换用 bili2nb convert <链接>；明确要自动上传用 bili2nb import <链接>。
+  多 P 视频（几十集以上）建议转换后选"不自动上传"，自己把文件夹里的文件拖进去：更快，也不会卡在中途。
 确认装的是哪一版：bili2nb --version（应显示 @REV@ 开头的提交号）
-文件数超过知识库的来源数量上限时：bili2nb prepare <B站链接或BV号>，把分 P 合并成更少的文件（同样不登录 Google）。
+文件数超过知识库的来源数量上限时：在上面的合并提问里选合并（或 bili2nb prepare <B站链接或BV号>），合并出的文件放在文件夹的 merged 子文件夹里，根目录的单集文件原样保留（同样不登录 Google）。
 卸载：sh install.sh --uninstall（不删工作目录和 Google 登录状态）
 EOF
 
@@ -181,13 +185,15 @@ To make a folder the work directory (job records and temporary files) add --work
     It only records the folder and does not sign in; without it the system default location is used.
 After installing: bili2nb setup   (signs in to Google using your own Chrome/Edge; no browser is downloaded)
         If you already set the work directory during the install, bili2nb auth login does just the sign-in.
-Use:       bili2nb convert <Bilibili URL or BV id>   (the core feature, no Google sign-in): builds a folder you can drag
+Use:       bili2nb <Bilibili URL or BV id>   converts first (no Google sign-in) into a folder you can drag
            straight into NotebookLM, Tencent ima or any other knowledge base, one audio + one PDF per part; the last two
            lines name the folder (path and link; Cmd/Ctrl-click opens it).
-           Automatic upload is optional (needs the Google sign-in): bili2nb <Bilibili URL or BV id>
-           Many-part videos (dozens of parts): run convert and drag the folder in yourself; faster, does not stall.
+           It then asks in the terminal whether to merge parts (the result goes into a merged subfolder) and whether to
+           upload automatically (default: no; you only sign in to Google if you choose upload). To only convert use
+           bili2nb convert <URL>; to explicitly upload automatically use bili2nb import <URL>.
+           Many-part videos (dozens of parts): convert, answer "no" to the upload question and drag the folder in yourself; faster, does not stall.
 Which build is installed: bili2nb --version (the commit shown should start with @REV@)
-Too many files for a source limit? bili2nb prepare <URL or BV id> merges parts into fewer files (also no Google sign-in).
+Too many files for a source limit? Answer yes to the merge question (or use bili2nb prepare <URL or BV id>): the merged files go into the merged subfolder and the per-part files in the root stay as they are (also no Google sign-in).
 Uninstall: sh install.sh --uninstall   (keeps the work directory and your Google sign-in)
 
 The prompts follow your system language (Chinese or English); set BILI2NB_LANG=en or zh to force one.
@@ -223,12 +229,13 @@ Bili2NotebookLM 一键安装（Windows 10/11 x64；ARM64 暂不支持）  源码
     （想直接指定工作目录：加 -WorkDir 目录；只看计划不安装：加 -DryRun）
 不需要管理员权限。装完后新开一个终端：bili2nb setup（登录 Google，用系统 Edge/Chrome）
     已经在安装时设了工作目录的，用 bili2nb auth login 只做登录即可。
-使用：bili2nb convert <B站链接或BV号>（核心功能，不需要登录 Google）：生成一个可直接拖进 NotebookLM、
+使用：bili2nb <B站链接或BV号>：先转换（不需要登录 Google），生成一个可直接拖进 NotebookLM、
   腾讯 ima 或其它知识库的文件夹，每个分 P 一个音频 + 一个 PDF；末尾两行是文件夹的路径和链接（按住 Cmd/Ctrl 点击可打开）。
-  自动上传是可选的（需要登录 Google）：bili2nb <B站链接或BV号>
-  多 P 视频（几十集以上）建议用 convert 生成文件夹后自己拖进去：更快，也不会卡在中途。
+  转换后会在终端里问：要不要合并分 P（结果放进文件夹里的 merged 子文件夹）、要不要自动上传（默认不上传；
+  登录 Google 只在你选自动上传时才需要）。只想转换用 bili2nb convert <链接>；明确要自动上传用 bili2nb import <链接>。
+  多 P 视频（几十集以上）建议转换后选"不自动上传"，自己把文件夹里的文件拖进去：更快，也不会卡在中途。
 确认装的是哪一版：bili2nb --version（应显示 @REV@ 开头的提交号）
-文件数超过知识库的来源数量上限时：bili2nb prepare <B站链接或BV号>，把分 P 合并成更少的文件（同样不登录 Google）。
+文件数超过知识库的来源数量上限时：在上面的合并提问里选合并（或 bili2nb prepare <B站链接或BV号>），合并出的文件放在文件夹的 merged 子文件夹里，根目录的单集文件原样保留（同样不登录 Google）。
 卸载：powershell -NoProfile -ExecutionPolicy Bypass -File .\install.ps1 -Uninstall（不删工作目录和 Google 登录状态）
 EOF
 } > "$OUT/windows/说明.txt"
@@ -250,13 +257,15 @@ Or, in PowerShell, from this folder:
 No administrator rights needed. After installing, open a NEW terminal: bili2nb setup
     (signs in to Google using your own Edge/Chrome). If you already set the work directory during the
     install, bili2nb auth login does just the sign-in.
-Use:       bili2nb convert <Bilibili URL or BV id>   (the core feature, no Google sign-in): builds a folder you can drag
+Use:       bili2nb <Bilibili URL or BV id>   converts first (no Google sign-in) into a folder you can drag
            straight into NotebookLM, Tencent ima or any other knowledge base, one audio + one PDF per part; the last two
            lines name the folder (path and link; Cmd/Ctrl-click opens it).
-           Automatic upload is optional (needs the Google sign-in): bili2nb <Bilibili URL or BV id>
-           Many-part videos (dozens of parts): run convert and drag the folder in yourself; faster, does not stall.
+           It then asks in the terminal whether to merge parts (the result goes into a merged subfolder) and whether to
+           upload automatically (default: no; you only sign in to Google if you choose upload). To only convert use
+           bili2nb convert <URL>; to explicitly upload automatically use bili2nb import <URL>.
+           Many-part videos (dozens of parts): convert, answer "no" to the upload question and drag the folder in yourself; faster, does not stall.
 Which build is installed: bili2nb --version (the commit shown should start with @REV@)
-Too many files for a source limit? bili2nb prepare <URL or BV id> merges parts into fewer files (also no Google sign-in).
+Too many files for a source limit? Answer yes to the merge question (or use bili2nb prepare <URL or BV id>): the merged files go into the merged subfolder and the per-part files in the root stay as they are (also no Google sign-in).
 Uninstall: powershell -NoProfile -ExecutionPolicy Bypass -File .\install.ps1 -Uninstall   (keeps the work directory and your Google sign-in)
 
 The prompts follow your Windows display language (Chinese or English); set BILI2NB_LANG=en or zh to force one.

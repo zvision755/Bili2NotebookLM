@@ -66,7 +66,7 @@
 
 硬性通过条件：
 1. 在已有授权且用户同意真实上传后，执行单条 bili2nb import URL，不需要人工拖文件、浏览器点击或 Whisper；自动完成 Gate 2 的转换。
-2. 在下载媒体前预检 NotebookLM 登录；新建笔记本标题与视频标题相关，保存真实 notebook_id；音频与 PDF 生成两条来源，每条 source_id 持久保存。
+2. 登录预检：2026-11-16 起（用户确认的变更）`import` 先本地转换、再预检 NotebookLM 登录并在任何云端写入前报 AUTH_REQUIRED；不带子命令的 `bili2nb URL` 默认只转换，选了自动上传才预检登录。（原要求"在下载媒体前预检"已被取代，因为转换本身不依赖登录。）新建笔记本标题与视频标题相关，保存真实 notebook_id；音频与 PDF 生成两条来源，每条 source_id 持久保存。
 3. 默认等待两条来源都 READY 才 exit 0；输出 notebook_url，手动打开能看到实际来源。如选择 audio-only，必须明确显示只有一个来源且原因/模式。
 4. 用户中途 Ctrl+C、上传任一来源失败、超时后可用 bili2nb status JOB_ID 和 bili2nb retry JOB_ID 恢复；未失败的来源不得重复上传，原 notebook_id 需复用。
 5. 相同视频/同分 P/同账号配置再运行 import，默认返回或继续原 Job，不自动新建重复 Notebook；只有 --force-new 可重建。

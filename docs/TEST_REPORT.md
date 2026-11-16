@@ -721,3 +721,35 @@ SceneDetect 失败 → 回退定时取帧并写 warning（单元测试覆盖）�
 **已验证（macOS，假对象，离线，mock 验证，非真实 NotebookLM）**：新增 `tests/unit/test_register_disconnect.py` 11 个：原始 curl 断线被识别为网络错误（含 `InvalidURL`、本地 `PermissionError` 不算）；curl_cffi 缺失时安全退化；映射为可重试 `NETWORK_ERROR` 且保留 `curl: (56)`；登记失败留下空壳 → 记 "connection lost" 日志并在返回前清理；同进程重试只上传一份；云端其实已有可用来源 → 认领、只调用一次 `add_file`；快照里原有的同名卡住来源 / 无关来源不被删；读列表也失败 → 记下残留，网络恢复后的下一次尝试清掉空壳；快照基线与状态判断仍生效且认领新出现的可用来源；非网络错误（`RuntimeError`）仍是 `UPLOAD_FAILED`、不核对不清理；`create_notebook` 遇原始 curl 断线先核对、不重复建本。全量 `uv run pytest -q`：`1011 passed, 13 skipped`；`uv run ruff check`：`All checks passed!`。
 
 **未验证**：**没有对真实 NotebookLM 运行**（未 import / retry / auth）；"登记阶段断线时云端是否真的留下空壳""正文读到一半被断开的真实频率"均未在真实环境证实。SDK 行为来自对 `.venv` 里 `notebooklm-py==0.8.6` 与 `curl_cffi==0.17.0` 的源码阅读，没有抓包。
+
+
+## `bili2nb <链接>` 改为"先转换，合并和上传都可选"；合并结果放进 `<BV号>-upload/merged`（2026-11-16）
+
+**背景（用户真实反馈）**：一个 185 个分 P 的视频，`<BV号>-upload` 里有 370 个文件，超过 NotebookLM 每个笔记本 300 个来源的上限，没法全拖进去；合并好的前 70 集只在 `<BV号>/_merged` 里，不好找；自动上传在多 P 视频上反复断线，手动拖进网页又快又稳。用户明确要求登录和上传必须是可选项，输入带 BV 号的命令后应直接开始转换。**这是用户 2026-11-16 确认的变更**（此前的规矩是 `bili2nb <链接>` 等同于 `import`、不改），`docs/PRD.md`、`docs/ACCEPTANCE.md` 已同步标注。
+
+**做了什么**
+- `bili2nb <链接或BV号>`（内部命令 `run`，`--help` 里可见）：① 检查 ffmpeg 后直接转换，**不预检登录、不触发首次设置的登录提问、不导入任何登录相关模块**；② 终端里且分 P 多于 1 个时先显示当前文件数，问是否合并（可跳过；合并时可填最多多少个来源，默认 300，和单文件最多多少 MB，默认 190；文件数不超过上限时说明"无需合并"，仍可坚持合并）；③ 终端里问是否自动上传（默认不上传，跳过时只打印 `<BV号>-upload` 路径和可点击地址）；选了上传才做登录预检/引导，复用已转换的缓存走既有上传流程；分 P 多于 1 个时先警告"建议手动上传"，再确认一次（默认否）。
+- 预设参数：`--merge/--no-merge`、`--source-limit`、`--max-file-mb`（给了后两者之一即视为合并）、`--upload/--no-upload`；已给的选择不再询问。非终端 / 管道 / `--json`：只转换，除非参数明确要求，绝不等待输入；`--json` 含 `upload_dir`、`upload_dir_url`、`merged`、`merged_dir`、`merged_file_count`、`merged_files`、`uploaded`（上传后是 import 的任务对象加这些字段）。
+- 文件夹布局：根目录永远是全部所选分 P 的单集文件（原样，不删不改名）；`merged/` **只放被合并过的文件**（185 个分 P、上限 300 → 前 70 个分 P 两两合并，`merged/` 里是 35 个音频 + 35 个 PDF）；合并后打印指引（先传 `merged/` 里的 70 个，再从根目录 P071 开始传 230 个，合计 300）。重新合并先清掉旧的 `merged/` 内容；`merged/` 里的文件记在隐藏清单（键 `merged`）里，`bili2nb clean` 与导入后的自动清理都认得它，用户自己放进去的文件不动。
+- `import`：保留为"明确要自动上传"，不问合并/上传；本地转换挪到登录检查之前；多 P 时在终端里确认一次（默认否），非交互只打印警告并继续。`convert` 行为不变。`prepare`：合并结果改放 `merged/`，根目录保留全部单集文件，摘要和帮助同步更新。
+- `scripts/ci_smoke.py`：原来用"未登录的 `import`/裸命令必须在下载前报 AUTH_REQUIRED"做离线冒烟，现在这两条要先转换（会真实下载），改为离线的 `auth check --json`（期望 20）和 `run --help`。
+- 未改 `adapter.py` 与任何上传/重试逻辑；`notebooklm-py` 仍是 0.8.6，未改 `.venv`、未加依赖。
+
+**取舍**
+- 自动上传复用的是已转换的缓存（不重复转换）；上传阶段仍由既有导入流程按**账号真实来源上限**自己规划、自己合并（放在 `<BV号>/_merged`），**不使用** `merged/` 里的文件——否则要改上传逻辑。所以 `merged/` 是给手动上传用的。
+- 合并问题只在"所选分 P 多于 1 个"时问（文件数 ≥ 2 但只有 1 个分 P 时没东西可合并）。
+- 合并的"来源上限"默认 300（付费账号）；`prepare` 沿用原来的默认 50。文件数本来就不超过所填上限、用户仍坚持合并时，按"尽量少的文件"合并；超过上限时只合并到刚好放得下（与 `prepare`/`import` 同一个规划器）。
+- `--source-limit` 在默认流程里同时是合并上限，若同时选了自动上传，也原样传给导入流程（只会更严）；不写则不传。
+- 选了自动上传后如果在多 P 警告处拒绝：当作不上传，转换结果保留，打印文件夹路径，退出码 0。
+- 交互提问里数字填错会重新问；合并规划不可行（例如上限太小）则报 `UPLOAD_PLAN_INFEASIBLE` 并退出，已转换的根目录文件仍在。
+
+**测试证据（macOS，离线，假下载器/假转换器/假合并/假 Importer）**
+- 新增 `tests/unit/test_default_flow.py` 33 个，覆盖：不带子命令时不触发登录预检/首次设置、也不导入 `bili2nb.notebook*`/`notebooklm`；提问各分支（跳过合并、合并、跳过上传、选择上传、多 P 警告被拒绝、单 P 无警告、填错数字重问）；参数预设不提问；非交互只转换；`--json` 字段；`merged/` 只含被合并文件、根目录不变、重新合并不留旧文件（用户文件保留）、无需合并时清掉旧 `merged/`；185 个分 P、上限 300 的例子（`merged/` 70 个 = 35 + 35，根目录 370 个，指引含 P071 / 70 / 230 / 300）；非前缀情形的指引；`import` 的登录检查在转换之后（调用顺序）、`AUTH_REQUIRED` 出现在转换完成之后；`prepare` 的新布局；`clean` 认得 `merged/`；帮助里出现 `run` 且无省略号。
+- 改动的既有测试：`test_prepare.py`（新布局）、`test_upload_folder.py`（合并集不再替换根目录）、`test_ux.py` / `test_version.py` / `test_part_selection.py` / `test_merge_sources.py` / `test_source_limit.py`（裸命令要导入需写 `--upload`）；`tests/unit/conftest.py` 新增自动夹具，让 `import` 的本地转换阶段在使用假 Importer 的测试里默认不联网（标记 `real_convert_phase` 可开启真实阶段）。
+- `uv run pytest`：**1044 通过、13 跳过**（基线 1011 通过、13 跳过）；`uv run ruff check .` 通过。
+- **真实本地验证（macOS，只下载 B 站公开视频，不登录 Google）**：用一个真实的单 P 公开视频执行裸命令 `bili2nb BV1VV4y1V7Pz --output <临时目录>`（非终端、隔离的 `BILI2NB_HOME` 与不存在的 `NOTEBOOKLM_HOME`）：退出码 0，生成 `<BV号>-upload/`（1 个音频 + 1 个 18 页 PDF，序号补零），打印路径和 `file://` 链接，没有任何登录提问，也没有创建 `NOTEBOOKLM_HOME` 目录。
+
+**未验证 / 没做**
+- **没有对真实 NotebookLM 运行**：未登录、未 import、未 retry；选了自动上传后的真实登录引导与上传，只用假 Importer 验证了调用顺序与参数，不是真实验证。
+- 交互提问只在测试里通过 `CliRunner` + 假 TTY 覆盖，没有在真实终端手动跑过多 P 视频的合并流程；真实多 P（含 185 个分 P）的合并耗时、`merged/` 文件的真实音频/PDF 合并未在本次重跑（合并函数在测试里是假的；真实合并代码沿用既有 `prepare`，其真实 ffmpeg 合并另有既有测试）。
+- 只在 macOS 上跑过；Windows / Linux 上的新流程（含隐藏清单、`merged/` 子文件夹）仅靠既有的 GitHub Actions 通用测试，本次未在这两个平台实测。
