@@ -229,20 +229,28 @@ def _make_store():
 
 def _setup_flow(work_dir: Path | None, browser: str | None, login: bool | None, as_json: bool) -> dict:
     """Choose the work dir and (optionally) log in to Google. `login=None` means ask."""
-    interactive_dir = work_dir is None
+    interactive_dir = work_dir is None and not as_json  # --json NEVER prompts: it keeps the current directory
     if interactive_dir:
         current = config.data_dir()
         typed = typer.prompt(t("工作目录（存放任务记录和临时文件，回车使用默认）",
                             "Work directory (job records and temp files; press Enter for the default)"),
                           default=str(current))
         work_dir = Path(typed.strip() or str(current))
-    chosen = config.save_work_dir(work_dir)
+    chosen = config.save_work_dir(work_dir if work_dir is not None else config.data_dir())
     if not as_json:
         typer.echo(t(f"工作目录: {chosen}", f"Work directory: {chosen}"))
         if os.environ.get("BILI2NB_HOME"):
             typer.echo(t("  注意：环境变量 BILI2NB_HOME 已设置，它会优先于这里的设置。",
                          "  Note: the BILI2NB_HOME environment variable is set and takes precedence over this."), err=True)
+    from bili2nb import upload_support
+
     state = "skipped"
+    if login is None and not upload_support.available():
+        login = False  # nothing to log in to: the optional upload components are not installed
+        if not as_json:
+            typer.echo(t("未安装自动上传组件，跳过 Google 登录（转换、合并不需要它）。以后要用：" + upload_support.INSTALL_HINT,
+                         "The automatic-upload components are not installed, so the Google sign-in is skipped (convert "
+                         "and merge do not need it). To add it later: " + upload_support.INSTALL_HINT))
     if login is None and not as_json:
         login = typer.confirm(t("现在打开浏览器登录 Google（登录状态只保存在本机，不会经过本工具）？",
                                "Open a browser to sign in to Google now (the session stays on this computer and never passes through this tool)?"), default=True)
@@ -269,19 +277,37 @@ def _is_tty() -> bool:
 
 def _interactive_login(browser: str | None, *, interactive: bool) -> None:
     """The ONE login entry point (setup / auth login / AUTH_REQUIRED offer): same default everywhere."""
+    from bili2nb import upload_support
     from bili2nb.notebook import auth
 
+    upload_support.require()
     auth.login_with_fallback(
         browser, interactive=interactive, confirm=lambda msg: typer.confirm(msg, default=False)
     )
 
 
 def _make_importer():
+    from bili2nb import upload_support
     from bili2nb.importer import Importer
     from bili2nb.jobs.db import JobStore
     from bili2nb.notebook.adapter import NotebookAdapter
 
+    upload_support.require()
     return Importer(JobStore(), NotebookAdapter())
+
+
+def _require_upload_after_convert(res: dict, as_json: bool) -> None:
+    """The upload components are optional. The convert phase already ran (it never needs them), so when they are
+    missing the failure still hands the Agent the folder it can upload by hand."""
+    from bili2nb import upload_support
+
+    try:
+        upload_support.require()
+    except Bili2nbError as e:
+        for k in ("upload_dir", "upload_dir_url", "upload_files"):
+            if res.get(k):
+                e.extra[k] = res[k]
+        raise _fail(e, as_json) from None
 
 
 def _with_login_offer(fn, as_json: bool):
@@ -376,9 +402,11 @@ def auth_login(browser: str = typer.Option(None, help=_BROWSER_HELP)):
            "Verify the saved session by making a real (read-only) NotebookLM call."),
 )
 def auth_check(as_json: bool = typer.Option(False, "--json", help=_JSON_HELP)):
+    from bili2nb import upload_support
     from bili2nb.notebook.adapter import NotebookAdapter
 
     try:
+        upload_support.require()
         n = NotebookAdapter().check_auth()
     except Bili2nbError as e:
         raise _fail(e, as_json)
@@ -806,6 +834,7 @@ def run_cmd(
         want_upload = False
     job = None
     if want_upload:
+        _require_upload_after_convert(res, as_json)
         _ensure_setup(interactive)
         job = _upload_job(url=url, frames=frames.value, output=output, part=part, audio_only=audio_only,
                           keep_files=keep_files, force_new=force_new, merge_sources=merge_sources,
@@ -891,6 +920,7 @@ def import_(
         if res.get("upload_dir"):
             _print_folder(res)
         return
+    _require_upload_after_convert(res, as_json)
     _ensure_setup(interactive)
     _emit(_upload_job(url=url, frames=frames.value, output=output, part=part, audio_only=audio_only,
                       keep_files=keep_files, force_new=force_new, merge_sources=merge_sources,
@@ -936,20 +966,29 @@ def status(job_id: str = typer.Argument(..., help=_JOB_ID_HELP),
 def artifacts_cmd(
     url: str = typer.Argument(..., help=_URL_HELP),
     output: Path = typer.Option(None, "--output", help=_OUTPUT_ROOT_HELP),
+    part: str = typer.Option(None, "--part", metavar="SPEC", help=_PART_HELP + t(
+        " 默认：磁盘上已转换的全部分 P（会随多次转换累积）；指定后只列这些分 P 及其对应的上传/合并文件。",
+        " Default: every part converted on disk (it accumulates over runs); with a selection only those parts "
+        "and the upload/merged files built from them are listed.")),
     as_json: bool = typer.Option(False, "--json", help=_JSON_HELP),
 ):
     from bili2nb import artifacts as art
+    from bili2nb import selection
     from bili2nb.bilibili.parser import parse_url
 
     try:
-        video_id = parse_url(normalize_input(url)).video_id
-        res = art.collect((output or config.default_output_root()), video_id)
+        ref = parse_url(normalize_input(url))
+        video_id = ref.video_id
+        wanted = [ref.part] if ref.part else (selection.parse_part_spec(part) if part is not None else None)
+        res = art.collect((output or config.default_output_root()), video_id, wanted)
     except Bili2nbError as e:
         raise _fail(e, as_json) from None
     if as_json:
         sys.stdout.write(json.dumps(res, ensure_ascii=False) + "\n")
         return
     typer.echo(f"{res['video_id']}  {res['video_title']}  ({len(res['parts'])} part(s) converted)")
+    if res["missing_parts"]:
+        typer.echo(t(f"  未转换的分 P：{res['missing_parts']}", f"  Not converted: parts {res['missing_parts']}"), err=True)
     for p in res["parts"]:
         typer.echo(f"  P{p['part']:<3} {p['audio_path']}")
         if p["pdf_path"]:
@@ -983,6 +1022,9 @@ def verify_cmd(job_id: str = typer.Argument(..., help=_JOB_ID_HELP),
         raise _fail(Bili2nbError("JOB_NOT_FOUND", t(f"找不到任务 {job_id}。用 `bili2nb jobs` 查看。",
                                                 f"Job {job_id} not found. Run `bili2nb jobs` to list jobs.")), as_json)
     try:
+        from bili2nb import upload_support
+
+        upload_support.require()
         res = vf.verify_job(job, NotebookAdapter(), log=lambda m: typer.echo(m, err=True))
     except Bili2nbError as e:
         raise _fail(e, as_json) from None
@@ -1045,6 +1087,39 @@ def jobs(limit: int = typer.Option(20, "--limit", min=1, help=t("最多显示多
                    f"{(j.video_title or '')[:40]}")
 
 
+def _clean_one_locked(store, job, root: Path, job_id: str | None, entry: dict) -> dict | None:
+    """Delete one job's files while holding that video's lock, after re-reading the store: a `convert`/`import`
+    that started since the preview must never lose its files. Returns the cleanup result, or None (and sets
+    `entry["skipped"]`) when the video is busy or the job stopped being a candidate."""
+    import contextlib
+
+    from bili2nb import cleanup as cl
+    from bili2nb import locking
+    from bili2nb.bilibili.parser import canonical_video_id
+
+    vid = job.video_id or (job.video_key or "").split("_")[0]
+    lock = locking.video_lock(canonical_video_id(vid), command="clean") if vid else contextlib.nullcontext()
+    try:
+        with lock:
+            fresh = store.list(1_000_000)
+            now = next((p for p in cl.plan_clean(fresh, root, job_id=job_id or job.job_id) if p["job_id"] == job.job_id), None)
+            if job_id is None and (now is None or now["skipped"] or not now["removed"]):
+                entry["skipped"] = (now or {}).get("skipped") or t("任务状态已变化，不再需要清理。",
+                                                                    "The job changed in the meantime; nothing to clean.")
+                return None
+            if now is not None and now["skipped"]:
+                entry["skipped"] = now["skipped"]
+                return None
+            cur = next(j for j in fresh if j.job_id == job.job_id)
+            return cl.cleanup_job_files(cur, root, protect=cl.protected_dirs(fresh, {cur.job_id}, root))
+    except Bili2nbError as e:
+        if e.code != "BUSY":
+            raise
+        entry["skipped"] = t("另一个 bili2nb 进程正在处理这个视频，没有清理。",
+                             "Another bili2nb process is working on this video; not cleaned.")
+        return None
+
+
 @app.command(
     "clean",
     short_help=t("清理已完成或已放弃的导入任务留下的本地文件（默认只预览）。",
@@ -1094,7 +1169,9 @@ def clean(
             if e["skipped"] or not e["removed"]:
                 continue
             j = by_id[e["job_id"]]
-            res = cl.cleanup_job_files(j, root, protect=cl.protected_dirs(jobs_all, {j.job_id}, root))
+            res = _clean_one_locked(store, j, root, job_id, e)
+            if res is None:
+                continue  # busy, or no longer a candidate once the video was locked: `e["skipped"]` says why
             e.update(removed=res["removed"], freed_bytes=res["freed_bytes"], warnings=res["warnings"],
                      kept_other_parts=res["kept_other_parts"], upload_files_removed=res["upload_files_removed"])
             freed += res["freed_bytes"]

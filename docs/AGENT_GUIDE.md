@@ -6,14 +6,15 @@
 
 - **转换是主职责**：`bili2nb convert <URL|BV>` 把视频变成可直接上传的音频（`.m4a`）和关键帧 PDF，**不需要 Google 登录**。
 - **上传是可选能力**：`bili2nb <URL>` / `run` / `import` 在转换之后才碰 NotebookLM；转换产物不依赖上传是否成功。
+- **默认安装只含核心**（转换、合并、`artifacts` / `status` / `jobs` / `clean`）：不装 notebooklm-py 和 Playwright，不需要登录 Google。自动上传是可选组件：`uv tool install --force ".[upload]" --overrides overrides.txt`（一键安装脚本加 `--with-upload`）。没装时，选了上传（`import`、`run --upload`）的命令**先完成转换**，再以退出码 **32**（`UPLOAD_COMPONENT_MISSING`，`retryable=false`，JSON 里有 `install_hint` 和 `upload_dir` / `upload_files`）退出；`auth login` / `auth check` / `verify` / `retry` 同样是 32。Agent 看到 32 时：要么让用户装上传组件，要么直接走 §4 的 `artifacts` + 手动上传。
 - **自动上传慢或失败时**：不必重新转换，用 `artifacts` 拿到完整路径，改用浏览器（Browser Skill 操作真实 Chrome 里的 NotebookLM 网页）上传；上传后可用 `verify` 核对云端（见 §5）。
 
 ## 2. 非交互约定
 
 - 所有命令加 `--json`：stdout 只有**一行 JSON**，进度与日志走 stderr。成功时 `"status": "ok"`，失败时见下。
-- 转换/上传流程（`convert`、`prepare`、`run`、`import`、`retry`）在 `--json` 或没有 TTY 时不提问，缺参数按保守默认值；需要人的只有 `setup` 和 `auth login`（首次设置工作目录、在浏览器里登录 Google）。
+- 转换/上传流程（`convert`、`prepare`、`run`、`import`、`retry`）在 `--json` 或没有 TTY 时不提问，缺参数按保守默认值；需要人的只有 `setup`（不带 `--json`）和 `auth login`（首次设置工作目录、在浏览器里登录 Google）；**`setup --json` 任何情况下都不会等待输入**（没给 `--work-dir` 就保持当前工作目录，登录一律跳过，结果里 `login` 为 `skipped`；要登录请由人运行不带 `--json` 的 `setup` 或 `auth login`），没装上传组件时不带 `--json` 的 `setup` 也只选工作目录、不问登录。
 - 失败 JSON 固定形状：`{"status":"failed","error_code":"…","exit_code":N,"retryable":bool,"message":"…", …附加字段}`。`retryable` 表示"原样重试或稍后重试有意义"（限流、网络、上传失败、来源未 READY、笔记本创建失败、BUSY、INTERRUPTED）；登录失效、URL 无效、磁盘满等需要先处理原因，`retryable=false`。
-- 退出码见 README「退出码」表。新增：**29 BUSY**（同一视频正被另一个 bili2nb 进程处理）、**31 NO_ARTIFACTS**（还没有可用产物）。
+- 退出码见 README「退出码」表。新增：**29 BUSY**（同一视频正被另一个 bili2nb 进程处理）、**31 NO_ARTIFACTS**（还没有可用产物）、**32 UPLOAD_COMPONENT_MISSING**（没装可选的自动上传组件；转换已完成）。
 
 ## 3. 并发与中断
 
@@ -39,6 +40,7 @@ bili2nb artifacts <URL|BV> [--output DIR] --json
 | `upload_files[]` | 根目录里逐 P 的文件：`name`、`path`（绝对路径）、`bytes`、`kind`（audio/pdf）、`parts` |
 | `merged_dir` / `merged_files[]` | 如果用过 `--merge-sources`/`prepare`：`merged/` 里的合并文件，字段同上 |
 
+- `--part 3` / `--part 8-27` 或带 `?p=3` 的 URL 把结果限定在所选分 P：`parts`、`upload_files`、`merged_files` 只含所选分 P（选了但还没转换完的分 P 列在 `missing_parts`）；不带则返回全部已转换分 P。`<BV>` 与 `av` 号、`?p=` 写法指向同一个视频，用同一把锁。
 - 手动上传时优先用 `upload_files[].path`（文件名已按播放顺序补零，选中即可）；来源数量超过账号上限时用 `merged_files`。
 - 没有任何完整的分 P → 退出码 **31** `NO_ARTIFACTS`，`message` 提示先 `convert`，并说明要用同一个 `--output`。
 - 它不下载、不转换、不合并、不上传、不改任何文件，转换进行中也能调用（此时只列出已完成的分 P）。
@@ -53,6 +55,8 @@ bili2nb verify <job_id> --json
 
 读取一次笔记本的来源列表（**不写入任何东西**），与任务记录里的来源逐项比对。退出码：`0` 全部 READY；`22`（`UPLOAD_FAILED`）有来源缺失或 ERROR；`23`（`SOURCE_NOT_READY`）仍在处理；`30` 找不到任务；`21` 任务还没有笔记本。JSON 含 `expected_sources`、`ready_sources`、`missing`、`error`、`not_ready`、逐项 `sources[]`、`notebook_url`，以及任务没有记录的 `unrecorded[]`（例如用户手动补传的文件，**不算问题**，仅供参考）。
 
+**单 P 视频的完整性**：任务有关键帧 PDF 时，期望的来源是「音频 + PDF」两个；只有音频被登记（上传在 PDF 之前中断）就是**不完整**，`verify` 返回 22 并在 `missing` 里列出 `pdf`，不会误报成功。没有视觉产物（`visual` 不是 ok）的任务只期望音频。多 P 任务按任务冻结的上传计划逐项核对。
+
 - 手动（浏览器）上传的来源不在任务记录里，`verify` 看不到它们对应哪个文件；手动上传后以 NotebookLM 页面为准，`unrecorded` 里能看到新来源及其状态。
 - 需要有效的 Google 登录；`AUTH_REQUIRED`（20）时先 `bili2nb auth login`（由用户本人在浏览器完成）。
 
@@ -60,7 +64,7 @@ bili2nb verify <job_id> --json
 
 ```
 bili2nb convert <URL> --json --output DIR          # 1. 只转换（无需登录）
-bili2nb run <URL> --json --output DIR --wait 600   # 2. 可选：自动上传；同一视频被占用时最多等 10 分钟
+bili2nb run <URL> --json --output DIR --upload --wait 600   # 2. 可选：自动上传（非交互时必须写 --upload，否则只转换）；同一视频被占用时最多等 10 分钟
    成功 → 结束，可用 verify 复核
    失败 retryable=true → bili2nb retry <job_id> --json
    上传慢/反复失败 → bili2nb artifacts <URL> --output DIR --json → 用 Browser Skill 在真实 Chrome 的

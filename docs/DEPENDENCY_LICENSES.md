@@ -4,12 +4,14 @@
 
 核对日期：2026-11-09；方法：读取已安装包的许可证元数据（`License-Expression` / `License ::` 分类 / `License` 字段）。`tests/unit/test_licenses.py` 在每次 CI 中重新检查：项目元数据一致，且依赖闭包里**没有** GPL / AGPL / LGPL / SSPL / 非商用 / 专有许可证，出现无法识别的许可证也会让测试失败，需要人工复核。
 
+默认安装（转换、合并、artifacts）只含下表中**未标注“可选”**的依赖；`notebooklm-py` 与 Playwright 属于可选的 `upload` 组件，许可证测试仍把它们计入闭包。
+
 ## 直接依赖
 | 包 | 版本（锁定） | 许可证 | 用途 |
 |---|---|---|---|
 | typer | 0.28.0 | MIT | 命令行 |
 | yt-dlp | 2026.10.26 | Unlicense（公有领域） | B 站下载（作为库调用） |
-| notebooklm-py（含 browser、impersonate extra） | 0.8.6 | MIT | NotebookLM 非官方 SDK |
+| notebooklm-py（含 browser、impersonate extra；**可选**，`bili2nb[upload]`） | 0.8.6 | MIT | NotebookLM 非官方 SDK，仅自动上传需要 |
 | opencv-python-headless | 5.0.0.93 | Apache-2.0 | 视频解码与帧比较 |
 | scenedetect | 0.7.2 | BSD-3-Clause | `--frames scene` 模式 |
 | pillow | 13.0.0 | MIT-CMU（HPND） | 读取图片尺寸 |
@@ -19,8 +21,8 @@
 ## 主要的间接依赖
 | 包 | 许可证 | 备注 |
 |---|---|---|
-| playwright 1.64.1 | Apache-2.0 | 仅登录时使用；使用系统 Chrome/Edge 时不会下载浏览器 |
-| curl-cffi 0.17.0 / cffi / pycparser | MIT / MIT-0 / BSD-3-Clause | 上传必须使用的传输层 |
+| playwright 1.64.1（随可选的 `upload` 组件安装） | Apache-2.0 | 仅登录时使用；使用系统 Chrome/Edge 时不会下载浏览器 |
+| curl-cffi 0.17.0 / cffi / pycparser（随可选的 `upload` 组件安装） | MIT / MIT-0 / BSD-3-Clause | 上传必须使用的传输层 |
 | numpy 2.5.4 | BSD-3-Clause（及 0BSD、MIT、Zlib、CC0-1.0 的内嵌组件） | |
 | httpx / httpcore / h11 / anyio / idna / click / rich / pygments / platformdirs / filelock / typing-extensions 等 | MIT / BSD / PSF-2.0 | |
 | certifi 2026.10.23 | MPL-2.0 | 文件级弱 copyleft；仅使用，未修改、未再分发 |

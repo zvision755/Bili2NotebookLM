@@ -110,7 +110,7 @@ class Importer(MultiPartMixin):
 
     @staticmethod
     def kinds(job: Job) -> list[str]:
-        return ["audio", "pdf"] if job.visual.get("status") == "ok" else ["audio"]
+        return job.source_kinds()
 
     @staticmethod
     def _file_ok(p: str | None) -> bool:

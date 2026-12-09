@@ -15,6 +15,8 @@
     3. install ffmpeg/ffprobe with winget (Gyan.FFmpeg) if missing; asks first (or -Yes)
     4. `uv tool install` bili2nb + bili2notebooklm into an isolated environment managed by uv
        (uv also provides Python; no system Python and no git needed). Re-running upgrades.
+       Core only (convert, merge, artifacts); the OPTIONAL automatic-upload components
+       (notebooklm-py, Playwright) are added only with -WithUpload.
     5. make the commands available on PATH (`uv tool update-shell`, edits your *user* PATH)
     6. run `bili2nb doctor` and print the next step (`bili2nb setup`; you log in yourself)
     7. only with -WorkDir DIR: run `bili2nb setup --work-dir DIR --no-login` (records the work
@@ -25,7 +27,8 @@
 
   Environment variables (useful with `irm | iex`): BILI2NB_REF, BILI2NB_SOURCE, BILI2NB_PYTHON,
   BILI2NB_YES=1, BILI2NB_DRY_RUN=1, BILI2NB_NO_SYSTEM_PACKAGES=1, BILI2NB_UNINSTALL=1,
-  BILI2NB_ALLOW_X64_EMULATION=1, BILI2NB_INSECURE_SOURCE=1, BILI2NB_UV_INSTALLER_URL (https only).
+  BILI2NB_ALLOW_X64_EMULATION=1, BILI2NB_INSECURE_SOURCE=1, BILI2NB_WITH_UPLOAD=1,
+  BILI2NB_UV_INSTALLER_URL (https only).
 
   -InsecureSource is OFF by default and exists only for local testing: it lets -Source be an
   http:// URL on a private/LAN address (e.g. a test server on your own network). Real installs
@@ -46,6 +49,7 @@ param(
   [switch]$Uninstall,
   [switch]$AllowX64Emulation,
   [switch]$InsecureSource,
+  [switch]$WithUpload,
   [string]$Ref,
   [string]$Source,
   [string]$Python,
@@ -198,6 +202,7 @@ function Invoke-Bili2nbInstall {
   $uninstall = Test-Flag $Uninstall 'BILI2NB_UNINSTALL'
   $emulate = Test-Flag $AllowX64Emulation 'BILI2NB_ALLOW_X64_EMULATION'
   $insecure = Test-Flag $InsecureSource 'BILI2NB_INSECURE_SOURCE'
+  $withUpload = Test-Flag $WithUpload 'BILI2NB_WITH_UPLOAD'
   $ref = if ($Ref) { $Ref } elseif ($env:BILI2NB_REF) { $env:BILI2NB_REF } else { 'main' }
   $source = if ($Source) { $Source } else { $env:BILI2NB_SOURCE }
   $pyVer = if ($Python) { $Python } elseif ($env:BILI2NB_PYTHON) { $env:BILI2NB_PYTHON } else { '3.12' }
@@ -268,6 +273,11 @@ It is slower, and has not been verified by the project maintainer on real ARM ha
     $srcDesc = "local $srcSpec"
   } else {
     Stop-Install 2 'arguments' "-Source '$source' is neither an existing path nor an https:// URL"
+  }
+  # The upload components are an optional extra of the same package: `bili2nb[upload] @ URL` or `<path>[upload]`.
+  if ($withUpload) {
+    if ($srcSpec -like 'bili2nb @ *') { $srcSpec = 'bili2nb[upload] @ ' + $srcSpec.Substring('bili2nb @ '.Length) }
+    else { $srcSpec = $srcSpec + '[upload]' }
   }
 
   # ---- uninstall -----------------------------------------------------------------------------
@@ -349,8 +359,13 @@ Left in place on purpose (delete by hand only if you want them gone):
   Say "  2. ffmpeg    : $ffDesc"
   Say "  4. bili2nb   : uv tool install --force --python $pythonRequest --overrides <temp file> '$srcSpec'"
   Say '                 (isolated environment; gives the commands bili2nb and bili2notebooklm)'
+  if ($withUpload) { Say '                 + the OPTIONAL automatic-upload components (notebooklm-py, Playwright), as requested by -WithUpload' }
+  else {
+    Say '                 core only (convert, merge, artifacts): no Google login needed. Add the optional automatic upload'
+    Say '                 later by re-running this installer with -WithUpload'
+  }
   Say '  5. PATH      : if the uv tool bin dir is not on PATH, run `uv tool update-shell` (edits your user PATH)'
-  Say '  6. check     : run `bili2nb doctor`; you then run `bili2nb setup` yourself (Google login)'
+  Say '  6. check     : run `bili2nb doctor`; you then run `bili2nb setup` yourself'
   if ($wd) { Say "  7. work dir  : run ``bili2nb setup --work-dir '$wd' --no-login`` (records the folder only; no login)" }
   elseif ($offerNote) { Say "  7. work dir  : $offerNote" }
   Say ''
@@ -454,9 +469,15 @@ a wheel for this platform; a wrong -Ref/-Source. Manual route: download the repo
 
     Say ''
     if ($doctorRc -eq 0) { Say "Installed. $((Invoke-Capture { uv tool list }) | Where-Object { $_ -match '^bili2nb ' })" }
-    Say 'Next step (you do this yourself; the installer never logs in for you):'
-    if ($wd -and $workRc -eq 0) { Say '    bili2nb auth login        (Google login; the work directory is already set)' }
-    else { Say '    bili2nb setup' }
+    if ($withUpload) {
+      Say 'Next step (you do this yourself; the installer never logs in for you):'
+      if ($wd -and $workRc -eq 0) { Say '    bili2nb auth login        (Google login; the work directory is already set)' }
+      else { Say '    bili2nb setup' }
+    } else {
+      Say 'Next step: convert a video (no Google login needed):'
+      Say '    bili2nb <Bilibili URL>'
+      Say 'Automatic upload to NotebookLM is optional; to add it later re-run this installer with -WithUpload.'
+    }
     if (-not $onPath) { Say ''; Say 'Your user PATH was updated. Open a NEW terminal window before running bili2nb.' }
     if ($script:ExtraSteps.Count -gt 0) {
       Say ''; Say 'Still to do by hand:'

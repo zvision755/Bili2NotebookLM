@@ -14,10 +14,12 @@ bili2nb <B站链接 或 BV号>
 
 转换结束后，在终端里它会依次问你两件事（都可以直接跳过）：**要不要合并分 P**（文件数超过 NotebookLM 每个笔记本的来源上限时用，合并结果放进文件夹里的 `merged` 子文件夹，根目录的单集文件原样保留，并告诉你先传哪些、再从哪个分 P 开始传），以及**要不要自动上传**到 NotebookLM（默认不上传）。**登录 Google 和自动上传都是可选的**：只有你选择自动上传时才会检查登录、引导登录，之后才新建笔记本、上传、等待 READY 并打印笔记本链接。非终端运行（管道、`--json`）只转换，不合并也不上传，除非用参数明确要求。`bili2nb convert <链接>` 只做转换（不问任何问题），`bili2nb import <链接>` 明确要求自动上传。
 
+**核心功能和自动上传是两个层次**：默认安装只含「转换、合并、产物管理（`artifacts` / `status` / `jobs` / `clean`）」所需的依赖，**不装 notebooklm-py 和 Playwright，不需要登录 Google，也能完整使用核心功能**；自动上传是**可选组件**（`bili2nb[upload]`，安装方法见下），没装时选了上传只会在转换完成之后以退出码 **32**（`UPLOAD_COMPONENT_MISSING`）提示怎么装，已转换的文件原样保留，随时可以手动拖进知识库。
+
 **多 P 视频默认处理全部分 P**：每个分 P 各自生成音频和 PDF；自动上传时所有分 P 只进**同一个**笔记本。转录和总结都由 NotebookLM 自己完成，本地不跑 Whisper、不调用任何 LLM。
 
 > 本机命令行。**macOS** 做过完整真实验证（含真实 NotebookLM 导入）；**macOS / Windows / Linux** 都由 GitHub Actions 自动测试（安装、离线测试、`doctor`、全局命令启动），但 Windows、Linux 上的真实 Google 登录与 NotebookLM 导入尚未验证。只处理你有权访问的公开视频；请遵守 B 站与版权规定，媒体文件只保存在本机。
-> NotebookLM 部分依赖**非官方**库 [notebooklm-py](https://github.com/teng-lin/notebooklm-py)（已固定 0.8.6），Google 可能随时改动接口导致失效。
+> 可选的自动上传依赖**非官方**库 [notebooklm-py](https://github.com/teng-lin/notebooklm-py)（已固定 0.8.6），Google 可能随时改动接口导致失效。它不属于核心验收范围：真实 NotebookLM 导入只在 macOS 上手工验证过，其余都是 mock 测试，不能当作真实验收。
 
 ## 一键安装
 
@@ -35,9 +37,10 @@ Windows（PowerShell，x64；Windows ARM64 目前不支持原生安装）：
 irm https://raw.githubusercontent.com/zvision755/Bili2NotebookLM/main/install.ps1 | iex
 ```
 
-脚本会先打印"将要做什么"，自动装 uv（官方安装器）、缺失的 ffmpeg（macOS 自动下载已签名的静态版放进 `~/.local/share/bili2nb/tools`，不需要 Homebrew；Linux 用 apt/dnf/pacman/zypper，Windows 用 winget；需要 sudo 时会先问你），再用 uv 装出 `bili2nb` / `bili2notebooklm` 两个命令（不需要自己装 Python 或 git），最后运行 `bili2nb doctor`。它**不会**替你登录 Google：装完后你自己运行 `bili2nb setup`。想让安装脚本顺便把某个文件夹设为工作目录，加 `--work-dir 目录`（PowerShell：`-WorkDir 目录`）；它只记录这个目录，不登录。
+脚本会先打印"将要做什么"，自动装 uv（官方安装器）、缺失的 ffmpeg（macOS 自动下载已签名的静态版放进 `~/.local/share/bili2nb/tools`，不需要 Homebrew；Linux 用 apt/dnf/pacman/zypper，Windows 用 winget；需要 sudo 时会先问你），再用 uv 装出 `bili2nb` / `bili2notebooklm` 两个命令（不需要自己装 Python 或 git），最后运行 `bili2nb doctor`。默认**只装核心**（转换、合并、产物管理），不下载 notebooklm-py / Playwright；装完直接 `bili2nb <链接>` 就能转换，不需要登录 Google。想要自动上传，加 `--with-upload`（PowerShell：`-WithUpload`；也可设环境变量 `BILI2NB_WITH_UPLOAD=1`），之后你自己运行 `bili2nb setup` 登录 Google（脚本**不会**替你登录）。想让安装脚本顺便把某个文件夹设为工作目录，加 `--work-dir 目录`（PowerShell：`-WorkDir 目录`）；它只记录这个目录，不登录。
 
 - 想先看清楚再跑：先下载 `install.sh`（或 `install.ps1`），读完后运行；加 `--dry-run`（PowerShell：`-DryRun`）只打印计划、不做任何改动。
+- 以后想补装自动上传：重新运行同一条命令并加上 `--with-upload`（`-WithUpload`）。
 - 不想被询问：加 `--yes`（`-Yes`）；不想让脚本动系统包：加 `--no-system-packages`（`-NoSystemPackages`）。通过管道传参数：`... | sh -s -- --yes`。
 - 重新运行同一条命令就是升级。卸载：`sh install.sh --uninstall`（PowerShell：`.\install.ps1 -Uninstall`），或 `uv tool uninstall bili2nb`；不会删你的工作目录和 Google 登录状态。
 
@@ -62,12 +65,12 @@ uv tool update-shell          # 然后再关闭并重新打开 PowerShell
 # 3. 检查环境（缺什么会告诉你怎么装）
 bili2nb doctor
 
-# 4. 首次设置（选工作目录 + 登录 Google），之后直接用
+# 4. 首次设置（选工作目录；装了上传组件才会引导登录 Google），之后直接用
 bili2nb setup
 bili2nb BV1VV4y1V7Pz
 ```
 
-三个系统的登录方式一致：自动使用你电脑上已装的**系统浏览器**（Windows 优先 Edge，其次 Chrome；macOS / Linux 优先 Chrome，其次 Edge），**不会下载浏览器内核**。想指定就 `bili2nb setup --browser msedge`（或 `chrome`）。工作目录默认是 `%APPDATA%\Bili2NotebookLM`。
+（以下只在装了可选的自动上传组件后才用到。）三个系统的登录方式一致：自动使用你电脑上已装的**系统浏览器**（Windows 优先 Edge，其次 Chrome；macOS / Linux 优先 Chrome，其次 Edge），**不会下载浏览器内核**。想指定就 `bili2nb setup --browser msedge`（或 `chrome`）。工作目录默认是 `%APPDATA%\Bili2NotebookLM`。
 
 ### macOS（终端）
 
@@ -85,12 +88,12 @@ uv tool update-shell          # 然后重新打开终端
 # 3. 检查环境
 bili2nb doctor
 
-# 4. 首次设置（选工作目录 + 登录 Google），之后直接用
+# 4. 首次设置（选工作目录；装了上传组件才会引导登录 Google），之后直接用
 bili2nb setup
 bili2nb BV1VV4y1V7Pz
 ```
 
-登录自动使用已装的 **Chrome**（没有则 Edge），不会下载浏览器内核；想指定就 `bili2nb setup --browser msedge`。工作目录默认是 `~/Library/Application Support/Bili2NotebookLM`。
+（装了可选的自动上传组件后才需要登录。）登录自动使用已装的 **Chrome**（没有则 Edge），不会下载浏览器内核；想指定就 `bili2nb setup --browser msedge`。工作目录默认是 `~/Library/Application Support/Bili2NotebookLM`。
 
 ### Linux（Debian / Ubuntu 为例）
 
@@ -102,7 +105,7 @@ cd Bili2NotebookLM
 uv tool install . --overrides overrides.txt
 uv tool update-shell                                  # 然后重新打开终端
 bili2nb doctor
-bili2nb setup                                         # 登录 Google 需要图形桌面环境（自动使用已装的 Chrome / Edge，不下载浏览器内核）
+bili2nb setup                                         # 只选工作目录；装了上传组件后，登录 Google 需要图形桌面环境（自动使用已装的 Chrome / Edge，不下载浏览器内核）
 ```
 
 ### 装好之后
@@ -139,6 +142,16 @@ bili2notebooklm --help
 `--overrides overrides.txt` 用来去掉 scenedetect 附带的重复 OpenCV 包（`opencv-python` 与 `opencv-python-headless` 共用同一个 `cv2` 目录，会互相冲突）。
 
 更新代码后重装：`uv tool install --force . --overrides overrides.txt`。卸载：`uv tool uninstall bili2nb`。
+
+**要用自动上传（可选）**：在项目目录里加上 `upload` 额外依赖重装，它会装 notebooklm-py（固定 0.8.6）、curl_cffi 和 Playwright（只用于登录，且用系统浏览器、不下载浏览器内核）：
+
+```bash
+uv tool install --force ".[upload]" --overrides overrides.txt
+bili2nb doctor        # 会多出上传相关检查
+bili2nb setup         # 选工作目录并登录 Google
+```
+
+没装时：`convert`、`prepare`、`run --no-upload`、`artifacts`、`status`、`jobs`、`clean`、`doctor`、`setup` 都照常可用（`setup --json` 任何情况下都不会等待输入；不带 `--json` 的 `setup` 只选工作目录，不引导登录）；需要上传组件的命令（`import`、`run --upload`、`auth login` / `auth check`、`verify`、`retry`）会先完成能做的转换，再以退出码 32 退出并提示安装命令。
 
 ## 用法（像 yt-dlp 一样）
 
@@ -304,12 +317,12 @@ BILI2NB_LANG=en bili2nb doctor        # 只这一条命令强制英文（Windows
 | Python | **≥ 3.11** | 完整测试在 CI 的 3.11 与 3.12 上通过（Ubuntu、Windows；macOS 为 3.12）；`uv tool install` 默认会选 3.14，Ubuntu 的 README 安装块实测以 3.14.4 安装并通过 `doctor` 与 smoke，开发机另用 3.14.7 跑过完整测试；3.13 / 3.15 未实测 |
 | 系统工具 | **ffmpeg + ffprobe**（实测 9.0.2） | 用于音频校验/必要时转码；不会随 Python 包安装；macOS 的一键安装会自动下载，也可自行装（先查 PATH，再查 `~/.local/share/bili2nb/tools`） |
 | B 站下载 | `yt-dlp`（Python 包，锁定 2026.10.26，要求 ≥ 2026.1.1） | 作为库调用，**不需要单独装 yt-dlp 命令**；B 站改版时升级它即可 |
-| NotebookLM | `notebooklm-py[browser,impersonate]` **==0.8.6**（非官方，MIT） | 带 playwright（仅登录用）和 curl_cffi（上传必须）；`--browser chrome` 用系统 Chrome，无需下载浏览器 |
+| 自动上传（**可选**，`bili2nb[upload]`） | `notebooklm-py[browser,impersonate]` **==0.8.6**（非官方，MIT） | 默认安装**不含**；带 playwright（仅登录用）和 curl_cffi（上传必须）；`--browser chrome` 用系统 Chrome，无需下载浏览器 |
 | 画面处理 | `opencv-python-headless`、`numpy`、`scenedetect` | 见下 |
 | PDF | `reportlab`（生成）、`pillow`（读图片尺寸）、`pypdf`（校验） | 见下 |
 | 命令行 | `typer` | |
 
-没有 Whisper / OCR / 大模型依赖。安装体积约 400 MB（OpenCV、Playwright 占大头）。
+没有 Whisper / OCR / 大模型依赖。默认（核心）安装主要是 OpenCV 等画面处理依赖；加上可选的上传组件会再多装 Playwright、curl_cffi 等（体积以 `uv tool install` 实际下载为准，本文不再给固定数字）。
 
 ## convert 怎么把视频变成"关键帧 PDF"
 
@@ -363,6 +376,10 @@ bili2notebooklm retry <job_id>       # 从上次检查点继续，不会重复�
 
 对限流与网络错误，工具会最多自动尝试 8 次（等待 2、4、8、16、30、30、30 秒，略带随机抖动），仍失败则保留任务，等你 `retry`。失败原因（含底层网络错误）见 `bili2nb status <job_id>` 的 detail，完整过程在工作目录的 `logs/<job_id>.log`（不含 Cookie/令牌）。读取来源列表这类只读请求在内部另有最多 6 次重试（笔记本来源很多时这个大响应容易中途断开），一次运行里只完整读一次列表。Ctrl-C 会把任务标成中断，同样可 `retry`。
 
+### 没装上传组件（UPLOAD_COMPONENT_MISSING，退出码 32）
+
+默认安装不含自动上传。选了上传（`import`、`run --upload`）时，工具会**先完成转换**，再以 32 退出，并给出安装命令和 `upload_dir`；`--json` 里 `retryable` 为 `false`（装好上传组件之前重试没有意义）。装好后用 `bili2nb retry <job_id>`（或重新 `import`）即可，不会重复转换。
+
 ### 登录失效（AUTH_REQUIRED，退出码 20）
 
 `bili2nb <链接>`（默认流程，不选自动上传时）和 `convert` 不受影响；`import`（或选了自动上传）会在转换完成之后检查登录并报 `AUTH_REQUIRED`，已转换的文件还在，随时可以手动上传。修复：
@@ -385,7 +402,7 @@ bili2notebooklm retry <job_id>       # 或直接重新 import
 | 27 | 来源数量/大小超出账号上限（即使合并分 P 也装不下；**未创建任何笔记本**） | 30 | 找不到任务 |
 | 28 | 该视频的分 P 与已有任务记录不一致（用 `--force-new` 重新导入） | 130 | 被用户中断 |
 | 29 | 同一视频正在被另一个 bili2nb 进程处理（可重试；加 `--wait 秒数` 排队等待） | 31 | 该视频还没有可用产物（先运行 convert；`artifacts` 子命令返回） |
-| 1 | 内部错误 | | |
+| 1 | 内部错误 | 32 | 没装可选的自动上传组件（转换已完成且保留；按提示装 `bili2nb[upload]` 后重试） |
 
 ## 凭证与隐私
 

@@ -96,6 +96,10 @@ class Job:
     # and settles them BEFORE it registers that file again (duplicate guard). No secrets inside.
     suspects: list = field(default_factory=list)
 
+    def source_kinds(self) -> list[str]:
+        """The sources a single-part job must end up holding: the audio, plus the keyframe PDF when one was made."""
+        return ["audio", "pdf"] if self.visual.get("status") == "ok" else ["audio"]
+
 
 class JobStore:
     def __init__(self, path: Path | None = None):

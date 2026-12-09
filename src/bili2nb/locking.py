@@ -103,10 +103,10 @@ def video_lock(video_id: str, *, wait: float = 0.0, command: str = "") -> Iterat
 def lock_for_url(url: str, *, wait: float = 0.0, command: str = "") -> contextlib.AbstractContextManager[None]:
     """Lock by the video id found in `url` (a URL or a BV/av id). If the id cannot be derived here (bad URL, a
     b23.tv link without network) no lock is taken: the command's own validation reports the real problem."""
-    from bili2nb.bilibili.parser import normalize_input, parse_url
+    from bili2nb.bilibili.parser import canonical_video_id, normalize_input, parse_url
 
     try:
-        video_id = parse_url(normalize_input(url)).video_id
+        video_id = canonical_video_id(parse_url(normalize_input(url)).video_id)
     except Exception:  # noqa: BLE001
         return contextlib.nullcontext()
     return video_lock(video_id, wait=wait, command=command)

@@ -20,7 +20,9 @@ def _expected(job: Job) -> list[dict]:
     if job.parts:
         return [{"key": i["key"], "title": i["title"], "source_id": i.get("source_id")}
                 for i in (job.plan or {}).get("items", [])]
-    return [{"key": k, "title": k, "source_id": sid} for k, sid in job.sources.items()]
+    # A single-part job must hold EVERY source it is supposed to have, not just the ones it recorded: an upload that
+    # stopped after the audio has to show up as "missing", never as a clean bill of health.
+    return [{"key": k, "title": k, "source_id": job.sources.get(k)} for k in job.source_kinds()]
 
 
 def verify_job(job: Job, adapter, *, log: Callable[[str], None] = lambda m: None) -> dict:

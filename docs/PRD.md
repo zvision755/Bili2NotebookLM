@@ -233,3 +233,11 @@ P2 — 两种 CLI 模式：
 - **机器可读失败**：`--json` 失败含 `error_code`、`exit_code`、`retryable`。
 - **手动上传兜底**：`artifacts` 离线只读返回已转换文件的绝对路径（无产物 → 31），Agent 可用浏览器上传而无需重新转换；`verify` 只读核对云端来源（22/23）。
 - 非目标：MCP、GUI、Web、内置浏览器自动化、VPS 部署。详见 [AGENT_GUIDE.md](AGENT_GUIDE.md)。
+
+## V1.4 增补：核心优先，自动上传改为可选组件（2026-12-09，用户确认的定位调整）
+
+- **默认安装只含核心**：媒体转换（yt-dlp、ffmpeg、OpenCV、scenedetect、reportlab/pillow/pypdf）、合并、产物管理（`artifacts` / `status` / `jobs` / `clean`）。**不安装 notebooklm-py 和 Playwright，不登录 Google，也能完整使用核心功能。**
+- **自动上传是可选组件**：`pyproject.toml` 的 `[project.optional-dependencies] upload = ["notebooklm-py[browser,impersonate]==0.8.6"]`；安装 `uv tool install ".[upload]" --overrides overrides.txt`，一键脚本加 `--with-upload` / `-WithUpload`。现有的自动上传能力（建本、上传、幂等重试、云端核对、`verify`）**保留不变**，但**不再是核心验收目标**：核心验收只看转换、合并、产物与 Agent 契约；上传相关的测试是 mock 测试，不能当作真实 NotebookLM 验收。
+- **没装上传组件时的行为**：`import`、`run --upload`（以及交互里选了上传）先完成转换，再以新的退出码 **32** `UPLOAD_COMPONENT_MISSING` 退出（`retryable=false`，附安装命令与 `upload_dir`）；`auth login/check`、`verify`、`retry` 同样是 32；`doctor` 不再检查 SDK/登录，只多一项 `upload-components`（ok，提示怎么装）；`setup` 不再问 Google 登录；`setup --json` 任何情况下都不等待输入。
+- 实现约束：SDK 与 Playwright 只在真正需要时才导入（`upload_support.py` 用 `importlib.util.find_spec` 探测），模块顶层不得导入它们（有 AST 测试守住）。
+- 非目标不变：不做 MCP、GUI、Web、内置浏览器自动化。

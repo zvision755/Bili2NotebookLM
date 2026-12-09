@@ -25,7 +25,7 @@
 |---|---|---|---|
 | typer | 0.28.0 | MIT | CLI |
 | yt-dlp | 2026.10.26 | Unlicense | B 站解析/下载 |
-| notebooklm-py[browser,impersonate] | **0.8.6**（精确固定） | MIT | NotebookLM 非官方 SDK；browser extra 带 playwright 1.64.1 供登录；impersonate extra 带 curl-cffi 0.17.0（上传必须，见下） |
+| notebooklm-py[browser,impersonate]（**可选**：`bili2nb[upload]`，默认安装不含） | **0.8.6**（精确固定） | MIT | NotebookLM 非官方 SDK；browser extra 带 playwright 1.64.1 供登录；impersonate extra 带 curl-cffi 0.17.0（上传必须，见下） |
 | opencv-python-headless | 5.0.0.93 | Apache-2.0 | 帧处理 |
 | scenedetect | 0.7.2 | BSD-3 | 场景检测 |
 | pillow | 13.0.0 | MIT-CMU | 图片 |

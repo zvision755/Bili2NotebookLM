@@ -125,7 +125,7 @@ def test_real_git_in_this_checkout():
     d = buildinfo.describe()
     assert d["source"] == "git"
     head = subprocess.run(["git", "rev-parse", "--short", "HEAD"], cwd=REPO, capture_output=True,
-                          text=True, check=True).stdout.strip()
+                          text=True, encoding="utf-8", errors="replace", check=True).stdout.strip()
     assert d["commit"] == head
 
 

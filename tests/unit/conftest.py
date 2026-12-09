@@ -28,3 +28,15 @@ def _no_real_convert_phase(monkeypatch, request):
 def _isolated_lock_dir(monkeypatch, tmp_path_factory):
     """Per-video locks never touch the developer's real work directory."""
     monkeypatch.setenv("BILI2NB_LOCK_DIR", str(tmp_path_factory.mktemp("locks")))
+
+
+@pytest.fixture(autouse=True)
+def _plain_wide_help(monkeypatch):
+    """Typer forces a colour terminal when GITHUB_ACTIONS/FORCE_COLOR is set (decided at import time) and wraps
+    help/usage boxes to the terminal width. Tests that look for substrings in `--help` or usage errors must see
+    the same plain text everywhere, so neutralise both."""
+    from typer import rich_utils
+
+    monkeypatch.setattr(rich_utils, "FORCE_TERMINAL", False)
+    monkeypatch.setattr(rich_utils, "COLOR_SYSTEM", None)
+    monkeypatch.setattr(rich_utils, "MAX_WIDTH", 200)

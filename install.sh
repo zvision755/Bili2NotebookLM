@@ -15,6 +15,8 @@
 #      checked) into ~/.local/share/bili2nb/tools -- no Homebrew, no sudo, no PATH change.
 #      --no-system-packages skips all of this.
 #   4. `uv tool install` bili2nb + bili2notebooklm into an isolated environment managed by uv
+#      (core only: convert, merge, artifacts. The OPTIONAL automatic-upload components, notebooklm-py
+#      and Playwright, are added only with --with-upload)
 #      (uv also provides the Python; no system Python and no git needed). Re-running upgrades.
 #   5. make the commands available on PATH (`uv tool update-shell`) if needed
 #   6. run `bili2nb doctor` and print the next step (`bili2nb setup`; you log in yourself)
@@ -22,7 +24,7 @@
 #      directory, nothing else; shown in the plan, so the single confirmation covers it)
 #
 # It never logs in to Google, never reads credentials and sends no telemetry.
-# Options: --yes --dry-run --no-system-packages --ref REF --source PATH_OR_URL --python VER
+# Options: --yes --dry-run --no-system-packages --with-upload --ref REF --source PATH_OR_URL --python VER
 #          --work-dir DIR --offer-work-dir DIR --uninstall --help   (see `sh install.sh --help`)
 #          --insecure-source (off by default; local LAN testing of an http:// --source only)
 # Exit codes: 0 ok | 1 declined/aborted | 2 bad usage | 3 not interactive and --yes is missing
@@ -43,6 +45,7 @@ DRY=0
 NO_SYS=0
 UNINSTALL=0
 INSECURE=0
+WITH_UPLOAD="${BILI2NB_WITH_UPLOAD:-0}"   # --with-upload: also install the OPTIONAL automatic-upload components
 WORK_DIR=""     # --work-dir: record this folder as the bili2nb work directory after installing
 OFFER_DIR=""    # --offer-work-dir: ask (before the plan) whether to use this folder as the work directory
 TTY_DEV="${BILI2NB_TTY:-/dev/tty}"   # where questions are read from (override for tests only)
@@ -53,11 +56,11 @@ CHANGED=""      # what this run already changed (printed if a later step fails)
 OVERRIDES_LINE="opencv-python; sys_platform == 'never'"
 
 # Same candidates as src/bili2nb/media/pdf.py (TrueType CJK fonts ReportLab can embed).
-CJK_FONT_PATHS="/usr/share/fonts/truetype/wqy/wqy-microhei.ttc
+CJK_FONT_PATHS="${BILI2NB_FONT_PATHS:-/usr/share/fonts/truetype/wqy/wqy-microhei.ttc
 /usr/share/fonts/wqy-microhei/wqy-microhei.ttc
 /usr/share/fonts/wenquanyi/wqy-microhei/wqy-microhei.ttc
 /usr/share/fonts/truetype/wqy-microhei.ttc
-/usr/share/fonts/truetype/droid/DroidSansFallbackFull.ttf"
+/usr/share/fonts/truetype/droid/DroidSansFallbackFull.ttf}"
 
 # ---- ffmpeg download (macOS only) ------------------------------------------------------------
 # Static, Developer-ID-signed builds by Martin Riedl (https://ffmpeg.martin-riedl.de), GPLv3, native for
@@ -85,6 +88,7 @@ die() { # die CODE STEP MESSAGE...
   printf '\nERROR [%s]: %s\n' "$step" "$*" >&2
   if [ -n "$CHANGED" ]; then
     printf '\nThis run had already changed (nothing else was touched):%s\n' "$CHANGED" >&2
+    # shellcheck disable=SC2016  # the backticks are literal text for the user
     printf 'To roll back: `sh install.sh --uninstall` removes bili2nb; undo the other items by hand if you wish.\n' >&2
   fi
   exit "$code"
@@ -93,6 +97,7 @@ changed() { CHANGED="$CHANGED
   - $1"; }
 have() { command -v "$1" >/dev/null 2>&1; }
 
+# shellcheck disable=SC2329  # invoked through `trap cleanup EXIT`
 cleanup() {
   if [ -n "$TMPDIR_B2N" ] && [ -d "$TMPDIR_B2N" ]; then rm -rf "$TMPDIR_B2N"; fi
 }
@@ -100,7 +105,7 @@ trap cleanup EXIT
 trap 'exit 130' INT TERM
 
 usage() {
-  cat <<EOF
+  cat <<'EOF'
 Bili2NotebookLM installer (macOS / Linux, x86_64 / arm64)
 
 Usage: sh install.sh [options]
@@ -108,6 +113,8 @@ Usage: sh install.sh [options]
   -y, --yes               do not ask before running system package installs (may use sudo)
       --dry-run           print the plan and exit; change nothing
       --no-system-packages  never install ffmpeg / fonts (no package manager, no ffmpeg download)
+      --with-upload       also install the OPTIONAL automatic-upload components (notebooklm-py, Playwright;
+                          env BILI2NB_WITH_UPLOAD=1). Default: core only (convert, merge, artifacts), no Google login needed.
       --ref REF           branch or tag to install (default: main; env BILI2NB_REF)
       --source SRC        install from a local directory/archive or an https archive URL
                           instead of GitHub (testing; env BILI2NB_SOURCE)
@@ -135,6 +142,7 @@ while [ $# -gt 0 ]; do
     -y|--yes) YES=1 ;;
     --dry-run) DRY=1 ;;
     --no-system-packages) NO_SYS=1 ;;
+    --with-upload) WITH_UPLOAD=1 ;;
     --uninstall) UNINSTALL=1 ;;
     --insecure-source) INSECURE=1 ;;
     --work-dir) need_val "$1" $#; WORK_DIR=$2; shift; [ -n "$WORK_DIR" ] || die 2 arguments "--work-dir needs a non-empty path" ;;
@@ -295,6 +303,15 @@ For a LAN test server only, add --insecure-source (never use it for real install
   esac
 }
 
+# The upload components are an optional extra of the same package: `bili2nb[upload] @ URL` or `<path>[upload]`.
+add_upload_extra() {
+  [ "$WITH_UPLOAD" = 1 ] || return 0
+  case "$SRC_SPEC" in
+    "bili2nb @ "*) SRC_SPEC="bili2nb[upload] @ ${SRC_SPEC#bili2nb @ }" ;;
+    *) SRC_SPEC="${SRC_SPEC}[upload]" ;;
+  esac
+}
+
 # ---- uninstall -------------------------------------------------------------------------------
 remove_tools_dir() {
   [ -d "$TOOLS_DIR" ] || return 0
@@ -383,7 +400,7 @@ offer_work_dir() {
   if [ -n "$cur" ] && [ "$cur" = "$OFFER_DIR" ]; then
     say "$(L "本文件夹已经是当前工作目录，无需更改。" "This folder is already the current work directory; nothing to change.")"; return 0
   fi
-  if ! { : <"$TTY_DEV"; } 2>/dev/null; then
+  if ! ( : <"$TTY_DEV" ) 2>/dev/null; then
     say "$(L "（没有终端可以提问：工作目录保持不变。需要时运行 bili2nb setup。）" "(No terminal to ask on: the work directory stays as it is. Run bili2nb setup to change it.)")"; return 0
   fi
   say ""
@@ -522,9 +539,15 @@ print_plan() {
   if [ "$OS" = linux ]; then say "  3. CJK font  : $FONT_DESC"; fi
   say "  4. bili2nb   : uv tool install --force --python $PYVER --overrides <temp file> '$SRC_SPEC'"
   say "                 (isolated environment; gives the commands bili2nb and bili2notebooklm)"
+  if [ "$WITH_UPLOAD" = 1 ]; then
+    say "                 + the OPTIONAL automatic-upload components (notebooklm-py, Playwright), as requested by --with-upload"
+  else
+    say "                 core only (convert, merge, artifacts): no Google login needed. Add the optional automatic upload"
+    say "                 later by re-running this installer with --with-upload"
+  fi
   say "  5. PATH      : if the uv tool bin dir is not on PATH, run \`uv tool update-shell\`"
   say "                 (appends a PATH line to your shell startup file, e.g. ~/.zshenv, ~/.bashrc or ~/.profile)"
-  say "  6. check     : run \`bili2nb doctor\`; you then run \`bili2nb setup\` yourself (Google login)"
+  say "  6. check     : run \`bili2nb doctor\`; you then run \`bili2nb setup\` yourself"
   if [ -n "$WORK_DIR" ]; then
     say "  7. work dir  : run \`bili2nb setup --work-dir '$WORK_DIR' --no-login\` (records the folder only; no login)"
   elif [ -n "${OFFER_NOTE:-}" ]; then
@@ -549,7 +572,7 @@ print_plan() {
 
 confirm_plan() {
   [ "$YES" = 1 ] && return 0
-  if { : </dev/tty; } 2>/dev/null; then
+  if ( : </dev/tty ) 2>/dev/null; then
     printf 'Proceed with the plan above? [y/N] ' >/dev/tty
     ans=""
     read -r ans </dev/tty || ans=""
@@ -765,6 +788,7 @@ print_not_ready_block() {
 detect_platform
 if [ "$UNINSTALL" = 1 ]; then do_uninstall; fi
 resolve_source
+add_upload_extra
 offer_work_dir
 plan_and_detect
 print_plan
@@ -804,11 +828,17 @@ if [ "$DOCTOR_RC" = 0 ]; then say "Installed. $(uv tool list 2>/dev/null | grep 
 NOT_READY=0
 if [ "$DOCTOR_RC" != 0 ] || [ "$FF_MISSING" = 1 ]; then NOT_READY=1; fi
 if [ "$NOT_READY" = 0 ]; then
-  say "Next step (you do this yourself; the installer never logs in for you):"
-  if [ -n "$WORK_DIR" ] && [ "$WORKDIR_RC" = 0 ]; then
-    say "    bili2nb auth login        (Google login; the work directory is already set)"
+  if [ "$WITH_UPLOAD" = 1 ]; then
+    say "Next step (you do this yourself; the installer never logs in for you):"
+    if [ -n "$WORK_DIR" ] && [ "$WORKDIR_RC" = 0 ]; then
+      say "    bili2nb auth login        (Google login; the work directory is already set)"
+    else
+      say "    bili2nb setup"
+    fi
   else
-    say "    bili2nb setup"
+    say "Next step: convert a video (no Google login needed):"
+    say "    bili2nb <Bilibili URL>"
+    say "Automatic upload to NotebookLM is optional; to add it later re-run this installer with --with-upload."
   fi
 fi
 if [ "$PATH_OK" = 0 ]; then

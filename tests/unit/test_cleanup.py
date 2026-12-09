@@ -389,3 +389,54 @@ def test_finalize_sweeps_stuck_stubs_of_this_job_and_warns(env):
     assert job.status == COMPLETED
     assert seen["keep"] == set(job.sources.values()) and seen["names"]
     assert any("残留" in w for w in job.warnings)
+
+
+# ------------------------------------------------------------------ `clean --yes` takes the video lock (concurrency)
+def test_clean_yes_skips_a_video_another_process_is_working_on(cenv):
+    from bili2nb import locking
+
+    old, d_old = add_job(cenv, "A", status=FAILED, superseded=True)
+    other, d_other = add_job(cenv, "B", status=FAILED, superseded=True)
+    with locking.video_lock("BVA"):  # a convert / import of that video is running right now
+        r = invoke("--yes", "--json")
+    assert r.exit_code == 0, r.output
+    doc = json.loads(r.stdout)
+    by_id = {e["job_id"]: e for e in doc["jobs"]}
+    assert by_id[old]["skipped"] and "bili2nb" in by_id[old]["skipped"]
+    assert d_old.is_dir() and (d_old / "audio.m4a").is_file()  # NOT deleted
+    assert not d_other.exists() and by_id[other]["removed"]  # the idle video is still cleaned
+    store = JobStore(cenv / "home" / "jobs.sqlite")
+    assert not store.get(old).files_cleaned and store.get(other).files_cleaned
+    assert doc["total_bytes"] == 1000  # only what was really freed
+
+
+def test_clean_yes_rechecks_the_job_once_it_holds_the_lock(cenv, monkeypatch):
+    """A job that started running between the preview and the lock must keep its files."""
+    import contextlib
+
+    from bili2nb import locking
+
+    old, d_old = add_job(cenv, "A", status=FAILED, superseded=True)
+    store = JobStore(cenv / "home" / "jobs.sqlite")
+    real = locking.video_lock
+
+    @contextlib.contextmanager
+    def racing_lock(*a, **k):
+        with real(*a, **k):
+            store.update(old, status=RUNNING)  # the other process got there first
+            yield
+
+    monkeypatch.setattr(locking, "video_lock", racing_lock)
+    r = invoke("--yes", "--json")
+    assert r.exit_code == 0, r.output
+    entry = json.loads(r.stdout)["jobs"][0]
+    assert entry["skipped"] and d_old.is_dir() and not store.get(old).files_cleaned
+
+
+def test_clean_yes_on_an_idle_video_still_cleans_and_releases_the_lock(cenv):
+    from bili2nb import locking
+
+    _old, d_old = add_job(cenv, "A", status=FAILED, superseded=True)
+    assert json.loads(invoke("--yes", "--json").stdout)["total_bytes"] == 1000 and not d_old.exists()
+    with locking.video_lock("BVA"):  # released afterwards
+        pass

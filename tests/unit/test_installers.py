@@ -91,16 +91,17 @@ exit 0
             "BILI2NB_LANG": "zh",  # the work-dir question is asserted in Chinese; English tests override
             "TERM": "dumb",
             "BILI2NB_BREW_PATHS": "/nonexistent/brew",  # NEVER let a sandboxed run find the real Homebrew
+            "BILI2NB_FONT_PATHS": "/nonexistent/font.ttc",  # the host's own fonts must not change the plan
         }
         e.update(env or {})
         # start_new_session: no controlling terminal, so /dev/tty can never be prompted in tests.
         return subprocess.run(
-            [SH, str(script or INSTALL_SH), *args], env=e, cwd=cwd or self.root, capture_output=True, text=True,
+            [SH, str(script or INSTALL_SH), *args], env=e, cwd=cwd or self.root, capture_output=True, text=True, encoding="utf-8", errors="replace",
             stdin=subprocess.DEVNULL, timeout=60, start_new_session=True, check=False,
         )
 
     def calls(self) -> str:
-        return self.log.read_text()
+        return self.log.read_text(encoding="utf-8")
 
 
 @pytest.fixture
@@ -394,13 +395,46 @@ def test_without_work_dir_the_plan_has_no_step_7(sbx):
 def test_work_dir_runs_login_free_setup_after_doctor(sbx, tmp_path):
     _full_run_sandbox(sbx)
     wd = tmp_path / "work dir 中文"
-    r = sbx.run("--yes", "--no-system-packages", "--work-dir", str(wd))
+    r = sbx.run("--yes", "--no-system-packages", "--work-dir", str(wd), "--with-upload")
     assert r.returncode == 0, _out(r)
     lines = sbx.calls().splitlines()
     doctor = lines.index("bili2nb doctor")
     assert lines[doctor + 1] == f"bili2nb setup --work-dir {wd} --no-login"
     assert "Work directory set" in r.stdout
     assert "bili2nb auth login" in r.stdout and "\n    bili2nb setup\n" not in r.stdout
+
+
+def test_default_install_is_core_only_and_says_how_to_add_the_upload(sbx):
+    """The automatic upload is optional: the default installs `bili2nb` WITHOUT the extra and never talks about a login."""
+    _full_run_sandbox(sbx)
+    r = sbx.run("--yes", "--no-system-packages")
+    assert r.returncode == 0, _out(r)
+    install = next(line for line in sbx.calls().splitlines() if line.startswith("uv tool install"))
+    assert "[upload]" not in install and "bili2nb @ https://github.com/zvision755/Bili2NotebookLM/archive/main.tar.gz" in install
+    assert "core only" in r.stdout and "--with-upload" in r.stdout
+    assert "bili2nb auth login" not in r.stdout and "\n    bili2nb setup\n" not in r.stdout
+    assert "no Google login needed" in r.stdout and "bili2nb <Bilibili URL>" in r.stdout
+
+
+@pytest.mark.parametrize("how", ["flag", "env"])
+def test_with_upload_installs_the_optional_extra(sbx, how):
+    _full_run_sandbox(sbx)
+    args = ["--yes", "--no-system-packages", *(["--with-upload"] if how == "flag" else [])]
+    r = sbx.run(*args, env={"BILI2NB_WITH_UPLOAD": "1"} if how == "env" else None)
+    assert r.returncode == 0, _out(r)
+    install = next(line for line in sbx.calls().splitlines() if line.startswith("uv tool install"))
+    assert "bili2nb[upload] @ https://github.com/zvision755/Bili2NotebookLM/archive/main.tar.gz" in install
+    assert "OPTIONAL automatic-upload components" in r.stdout and "\n    bili2nb setup\n" in r.stdout
+
+
+def test_with_upload_on_a_local_source_appends_the_extra_to_the_path(sbx, tmp_path):
+    src = tmp_path / "src dir"
+    src.mkdir()
+    sbx.uname("Linux", "x86_64")
+    r = sbx.run("--dry-run", "--no-system-packages", "--with-upload", "--source", str(src))
+    assert r.returncode == 0, _out(r)
+    assert f"'{src.resolve()}[upload]'" in r.stdout or f"'{src}[upload]'" in r.stdout
+    assert sbx.calls() == "" and "--with-upload" in sbx.run("--help").stdout
 
 
 def test_relative_work_dir_becomes_absolute(sbx):
@@ -412,7 +446,7 @@ def test_relative_work_dir_becomes_absolute(sbx):
 
 def test_work_dir_failure_is_reported_clearly_with_exit_15(sbx, tmp_path):
     _full_run_sandbox(sbx, setup_rc=1)
-    r = sbx.run("--yes", "--no-system-packages", "--work-dir", str(tmp_path / "w"))
+    r = sbx.run("--yes", "--no-system-packages", "--work-dir", str(tmp_path / "w"), "--with-upload")
     assert r.returncode == 15, _out(r)
     assert "bili2nb IS installed" in r.stderr and "setting the work directory failed" in r.stderr
     assert "Try again by hand later" in r.stdout
@@ -760,17 +794,17 @@ def _code_lines(path: Path):
 
 
 def test_overrides_line_matches_overrides_txt():
-    real = [ln.strip() for ln in (ROOT / "overrides.txt").read_text().splitlines()
+    real = [ln.strip() for ln in (ROOT / "overrides.txt").read_text(encoding="utf-8").splitlines()
             if ln.strip() and not ln.startswith("#")]
     assert len(real) == 1
-    sh = re.search(r'^OVERRIDES_LINE="(.*)"$', INSTALL_SH.read_text(), re.MULTILINE).group(1)
-    ps = re.search(r'^\$OverridesLine = "(.*)"$', INSTALL_PS1.read_text(), re.MULTILINE).group(1)
+    sh = re.search(r'^OVERRIDES_LINE="(.*)"$', INSTALL_SH.read_text(encoding="utf-8"), re.MULTILINE).group(1)
+    ps = re.search(r'^\$OverridesLine = "(.*)"$', INSTALL_PS1.read_text(encoding="utf-8"), re.MULTILINE).group(1)
     assert sh == ps == real[0]
 
 
 @posix_only
 def test_install_sh_safety_properties():
-    text = INSTALL_SH.read_text()
+    text = INSTALL_SH.read_text(encoding="utf-8")
     assert re.search(r"^set -eu$", text, re.MULTILINE)
     code = "\n".join(_code_lines(INSTALL_SH))
     assert "eval " not in code
@@ -807,7 +841,7 @@ def test_install_ps1_safety_properties():
 def test_scripts_use_lf_endings_and_sh_has_a_shebang():
     for p in (INSTALL_SH, INSTALL_PS1):
         assert b"\r\n" not in p.read_bytes(), f"{p.name} must use LF endings"
-    assert INSTALL_SH.read_text().startswith("#!/bin/sh\n")
+    assert INSTALL_SH.read_text(encoding="utf-8").startswith("#!/bin/sh\n")
 
 
 @posix_only
@@ -817,14 +851,14 @@ def test_install_sh_is_executable():
 
 @posix_only
 def test_sh_syntax():
-    r = subprocess.run([SH, "-n", str(INSTALL_SH)], capture_output=True, text=True, check=False)
+    r = subprocess.run([SH, "-n", str(INSTALL_SH)], capture_output=True, text=True, encoding="utf-8", errors="replace", check=False)
     assert r.returncode == 0, r.stderr
 
 
 @posix_only
 @pytest.mark.skipif(shutil.which("shellcheck") is None, reason="shellcheck not installed")
 def test_shellcheck_clean():
-    r = subprocess.run(["shellcheck", "-s", "sh", str(INSTALL_SH)], capture_output=True, text=True, check=False)
+    r = subprocess.run(["shellcheck", "-s", "sh", str(INSTALL_SH)], capture_output=True, text=True, encoding="utf-8", errors="replace", check=False)
     assert r.returncode == 0, r.stdout
 
 
@@ -836,14 +870,14 @@ PWSH = shutil.which("pwsh")
 def test_install_ps1_parses():
     cmd = ("$e=$null;$t=$null;[void][System.Management.Automation.Language.Parser]::ParseFile("
            f"'{INSTALL_PS1}',[ref]$t,[ref]$e); if($e.Count){{$e|%{{$_.Message}};exit 1}}")
-    r = subprocess.run([PWSH, "-NoProfile", "-Command", cmd], capture_output=True, text=True, timeout=60, check=False)
+    r = subprocess.run([PWSH, "-NoProfile", "-Command", cmd], capture_output=True, text=True, encoding="utf-8", errors="replace", timeout=60, check=False)
     assert r.returncode == 0, r.stdout + r.stderr
 
 
 @pytest.mark.skipif(PWSH is None or sys.platform == "win32", reason="non-Windows pwsh only")
 def test_install_ps1_refuses_non_windows():
     r = subprocess.run([PWSH, "-NoProfile", "-File", str(INSTALL_PS1), "-DryRun"],
-                       capture_output=True, text=True, timeout=60, check=False)
+                       capture_output=True, text=True, encoding="utf-8", errors="replace", timeout=60, check=False)
     assert r.returncode == 10 and "install.sh" in r.stderr
 
 
@@ -887,15 +921,23 @@ def test_install_ps1_work_dir_support():
     assert text.index("bili2nb doctor }") < text.index("bili2nb setup --work-dir $wd --no-login")
 
 
+def _without_platform_checks(text: str) -> str:
+    """Test-only copy of install.ps1: drop the "not Windows" guard and the OS-version guard (a Linux kernel
+    reports major version 6, not 10) so the Windows logic can run under a macOS/Linux pwsh."""
+    out = text.replace("-and -not $IsWindows", "-and $false").replace("[Environment]::OSVersion.Version.Major -lt 10", "$false")
+    assert out != text
+    return out
+
+
 @pytest.mark.skipif(PWSH is None or sys.platform == "win32", reason="needs pwsh on a non-Windows host")
 def test_install_ps1_work_dir_in_plan_under_pwsh(tmp_path):
     patched = tmp_path / "install-patched.ps1"
-    patched.write_text(INSTALL_PS1.read_text(encoding="utf-8").replace("-and -not $IsWindows", "-and $false"),
+    patched.write_text(_without_platform_checks(INSTALL_PS1.read_text(encoding="utf-8")),
                        encoding="utf-8")
     wd = tmp_path / "a b"
     env = {**os.environ, "BILI2NB_FAKE_ARCH": "AMD64", "POWERSHELL_TELEMETRY_OPTOUT": "1"}
     r = subprocess.run([PWSH, "-NoProfile", "-File", str(patched), "-DryRun", "-Source", str(ROOT), "-WorkDir", str(wd)],
-                       capture_output=True, text=True, timeout=120, check=False, env=env, stdin=subprocess.DEVNULL)
+                       capture_output=True, text=True, encoding="utf-8", errors="replace", timeout=120, check=False, env=env, stdin=subprocess.DEVNULL)
     assert r.returncode == 0, r.stdout + r.stderr
     assert "7. work dir" in r.stdout and "--no-login" in r.stdout
 
@@ -924,9 +966,9 @@ def _head_has(*files: str) -> bool:
 @posix_only
 def test_serve_script_syntax_and_args():
     assert subprocess.run([SH, "-n", str(SERVE)], capture_output=True, check=False).returncode == 0
-    r = subprocess.run([SH, str(SERVE), "--bogus"], capture_output=True, text=True, check=False)
+    r = subprocess.run([SH, str(SERVE), "--bogus"], capture_output=True, text=True, encoding="utf-8", errors="replace", check=False)
     assert r.returncode == 2
-    r = subprocess.run([SH, str(SERVE), "--port", "x1"], capture_output=True, text=True, check=False)
+    r = subprocess.run([SH, str(SERVE), "--port", "x1"], capture_output=True, text=True, encoding="utf-8", errors="replace", check=False)
     assert r.returncode == 2
 
 
@@ -935,7 +977,7 @@ def test_serve_script_syntax_and_args():
                     reason="installers are not committed to HEAD yet")
 def test_serve_script_dry_run_builds_kit_and_prints_commands_without_serving():
     r = subprocess.run([SH, str(SERVE), "--dry-run", "--host", "192.168.1.50", "--port", "8123"],
-                       capture_output=True, text=True, timeout=60, check=False, stdin=subprocess.DEVNULL)
+                       capture_output=True, text=True, encoding="utf-8", errors="replace", timeout=60, check=False, stdin=subprocess.DEVNULL)
     assert r.returncode == 0, r.stdout + r.stderr
     out = r.stdout
     assert "http://192.168.1.50:8123/src.zip" in out
@@ -947,7 +989,7 @@ def test_serve_script_dry_run_builds_kit_and_prints_commands_without_serving():
 @posix_only
 def test_serve_script_refuses_public_addresses():
     r = subprocess.run([SH, str(SERVE), "--dry-run", "--host", "8.8.8.8"],
-                       capture_output=True, text=True, check=False)
+                       capture_output=True, text=True, encoding="utf-8", errors="replace", check=False)
     assert r.returncode == 1 and "non-private" in r.stderr
 
 
@@ -969,11 +1011,11 @@ def test_serve_script_refuses_public_addresses():
 def test_install_ps1_logic_under_pwsh_with_platform_check_disabled(tmp_path, arch, args, rc, needle):
     # Test-only copy: the "not Windows" guard is removed so the Windows logic can run on a Mac/Linux pwsh.
     patched = tmp_path / "install-patched.ps1"
-    patched.write_text(INSTALL_PS1.read_text(encoding="utf-8").replace("-and -not $IsWindows", "-and $false"),
+    patched.write_text(_without_platform_checks(INSTALL_PS1.read_text(encoding="utf-8")),
                        encoding="utf-8")
     env = {**os.environ, "BILI2NB_FAKE_ARCH": arch, "POWERSHELL_TELEMETRY_OPTOUT": "1"}
     r = subprocess.run([PWSH, "-NoProfile", "-File", str(patched), *args, *(["-Source", str(ROOT)] if "-Source" not in args else [])],
-                       capture_output=True, text=True, timeout=120, check=False, env=env, stdin=subprocess.DEVNULL)
+                       capture_output=True, text=True, encoding="utf-8", errors="replace", timeout=120, check=False, env=env, stdin=subprocess.DEVNULL)
     assert r.returncode == rc, r.stdout + r.stderr
     assert needle in r.stdout + r.stderr
 
@@ -983,8 +1025,8 @@ MAKE_RELEASE = ROOT / "scripts" / "make_release.sh"
 
 
 def _head_text(path: str) -> str:
-    return subprocess.run(["git", "show", f"HEAD:{path}"], cwd=ROOT, capture_output=True, text=True,
-                          check=False).stdout
+    return subprocess.run(["git", "show", f"HEAD:{path}"], cwd=ROOT, capture_output=True, text=True, encoding="utf-8", errors="replace",
+                          check=False).stdout or ""
 
 
 needs_head = pytest.mark.skipif(not _head_has("install.ps1", "install.sh"), reason="installers not committed yet")
@@ -995,7 +1037,7 @@ needs_offer_in_head = pytest.mark.skipif(
 @pytest.fixture(scope="module")
 def release_dir(tmp_path_factory):
     out = tmp_path_factory.mktemp("rel") / "release"
-    r = subprocess.run([SH, str(MAKE_RELEASE), "--out", str(out)], capture_output=True, text=True,
+    r = subprocess.run([SH, str(MAKE_RELEASE), "--out", str(out)], capture_output=True, text=True, encoding="utf-8", errors="replace",
                        timeout=120, check=False, stdin=subprocess.DEVNULL)
     assert r.returncode == 0, r.stdout + r.stderr
     return out
@@ -1093,8 +1135,8 @@ def test_make_release_english_readme_mirrors_the_chinese_one(release_dir):
         assert not _CJK_RE.findall(text) and "@REV@" not in text and "@" not in text
         assert re.search(r"source revision [0-9a-f]{7,}", text) and needle in text
         assert "BILI2NB_LANG" in text and "bili2nb setup" in text and "--uninstall" in text.replace("-Uninstall", "--uninstall")
-    assert "WHOLE folder" in (release_dir / "macos" / "README.txt").read_text()
-    assert "WHOLE folder" in (release_dir / "windows" / "README.txt").read_text()
+    assert "WHOLE folder" in (release_dir / "macos" / "README.txt").read_text(encoding="utf-8")
+    assert "WHOLE folder" in (release_dir / "windows" / "README.txt").read_text(encoding="utf-8")
 
 
 @posix_only
@@ -1104,7 +1146,7 @@ def test_make_release_wrapper_content(release_dir):
     assert cmd.startswith("#!/bin/sh\n")
     assert 'cd "$(dirname "$0")"' in cmd
     assert 'sh ./install.sh --source ./bili2nb-src.zip --offer-work-dir "$PWD" "$@"' in cmd
-    bat = (release_dir / "windows" / "install.bat").read_text()
+    bat = (release_dir / "windows" / "install.bat").read_text(encoding="utf-8")
     assert 'cd /d "%~dp0"' in bat
     assert '-File "%~dp0install.ps1"' in bat and '-Source "%~dp0bili2nb-src.zip"' in bat
     assert '-OfferWorkDir "%~dp0."' in bat and "%*" in bat and "pause" in bat
@@ -1126,10 +1168,10 @@ def test_make_release_replaces_only_its_three_folders(tmp_path):
     (out / "macos").mkdir(parents=True)
     (out / "macos" / "stale.txt").write_text("old")
     (out / "keep.txt").write_text("keep")
-    r = subprocess.run([SH, str(MAKE_RELEASE), "--out", str(out)], capture_output=True, text=True,
+    r = subprocess.run([SH, str(MAKE_RELEASE), "--out", str(out)], capture_output=True, text=True, encoding="utf-8", errors="replace",
                        timeout=120, check=False)
     assert r.returncode == 0, r.stderr
-    assert not (out / "macos" / "stale.txt").exists() and (out / "keep.txt").read_text() == "keep"
+    assert not (out / "macos" / "stale.txt").exists() and (out / "keep.txt").read_text(encoding="utf-8") == "keep"
     assert "install.command" in r.stdout
 
 

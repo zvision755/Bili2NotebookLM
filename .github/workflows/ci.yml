@@ -14,6 +14,10 @@ concurrency:
   group: ci-${{ github.ref }}
   cancel-in-progress: true
 
+# The DEFAULT install is core-only (convert, merge, artifacts): no notebooklm-py, no Playwright, no Google login.
+# The automatic upload is the OPTIONAL extra `upload`. So CI covers BOTH: the `core-only` job and the core variants of
+# `tool install` / the README block prove the default install works without the upload components; every job that
+# needs the SDK (full tests, the Chromium launch, the full smoke) installs the extra explicitly.
 env:
   # Third-party actions are pinned to full commit SHAs (tags can be moved):
   #   actions/checkout    v4.2.2  11bd71901bbe5b1630ceea73d27597364c9af683
@@ -60,8 +64,8 @@ jobs:
         if: runner.os == 'Windows'
         run: choco install ffmpeg -y --no-progress
 
-      - name: Install dependencies
-        run: uv sync
+      - name: "Install dependencies (with the optional upload components, the full suite needs the SDK)"
+        run: uv sync --extra upload
 
       - name: Lint
         run: uv run ruff check src tests scripts
@@ -72,10 +76,11 @@ jobs:
       - name: CLI smoke (dev environment; required, no ignored failures)
         run: uv run python scripts/ci_smoke.py --cmd "python -m bili2nb"
 
-  install-as-tool:
-    # Mirrors the README install path: `uv tool install` into an isolated env, then run the
-    # global launcher from outside the project (no venv activation).
-    name: tool install / ${{ matrix.os }} / py${{ matrix.python }}
+  core-only:
+    # The product promise: the DEFAULT install (no notebooklm-py, no Playwright, no Google login) converts, merges and
+    # manages artifacts. `uv sync` WITHOUT the `upload` extra gives exactly that dependency set; the first step fails if
+    # either component is importable, so the job cannot pass by accident on a full environment.
+    name: core-only (no upload components) / ${{ matrix.os }} / py${{ matrix.python }}
     runs-on: ${{ matrix.os }}
     timeout-minutes: 25
     strategy:
@@ -83,9 +88,61 @@ jobs:
       matrix:
         include:
           - { os: ubuntu-latest, python: "3.11" }
-          - { os: ubuntu-latest, python: "3.12" }
-          - { os: macos-latest, python: "3.12" }
           - { os: windows-latest, python: "3.12" }
+    steps:
+      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683 # v4.2.2
+        with:
+          persist-credentials: false
+
+      - uses: astral-sh/setup-uv@d0cc045d04ccac9d8b7881df0226f9e82c39688e # v6.8.0
+        with:
+          python-version: ${{ matrix.python }}
+
+      - name: Install ffmpeg + CJK font (Linux)
+        if: runner.os == 'Linux'
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y ffmpeg fonts-wqy-microhei
+
+      - name: Install ffmpeg (Windows)
+        if: runner.os == 'Windows'
+        run: choco install ffmpeg -y --no-progress
+
+      - name: Install the core only (no --extra upload)
+        run: uv sync
+
+      - name: The upload components must NOT be installed
+        shell: bash
+        run: |
+          uv run python -c "
+          import importlib.util as u, sys
+          present = [m for m in ('notebooklm', 'playwright', 'curl_cffi') if u.find_spec(m)]
+          print('present upload components:', present)
+          sys.exit(1 if present else 0)"
+
+      - name: Core tests (they never need the SDK)
+        run: uv run pytest -q tests/unit/test_optional_upload.py tests/unit/test_ci_smoke.py
+
+      - name: CLI smoke, core-only expectations (required, no ignored failures)
+        run: uv run python scripts/ci_smoke.py --cmd "python -m bili2nb" --core-only
+
+  install-as-tool:
+    # Mirrors the README install path: `uv tool install` into an isolated env, then run the
+    # global launcher from outside the project (no venv activation).
+    name: tool install / ${{ matrix.os }} / py${{ matrix.python }} / ${{ matrix.flavor }}
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 25
+    strategy:
+      fail-fast: false
+      # flavor `core` = the default install; `upload` = `.[upload]` (the optional automatic upload).
+      matrix:
+        include:
+          - { os: ubuntu-latest, python: "3.11", flavor: core }
+          - { os: ubuntu-latest, python: "3.12", flavor: core }
+          - { os: ubuntu-latest, python: "3.12", flavor: upload }
+          - { os: macos-latest, python: "3.12", flavor: core }
+          - { os: windows-latest, python: "3.12", flavor: core }
+          - { os: windows-latest, python: "3.12", flavor: upload }
     steps:
       - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683 # v4.2.2
         with:
@@ -107,23 +164,33 @@ jobs:
         if: runner.os == 'Windows'
         run: choco install ffmpeg -y --no-progress
 
-      - name: uv tool install
+      - name: "uv tool install (core, the default install)"
+        if: matrix.flavor == 'core'
         run: uv tool install . --overrides overrides.txt --python ${{ matrix.python }}
+
+      - name: uv tool install (with the optional upload components)
+        if: matrix.flavor == 'upload'
+        run: uv tool install ".[upload]" --overrides overrides.txt --python ${{ matrix.python }}
 
       - name: Smoke-test the installed global command from another directory
         shell: bash
         run: |
-          export PATH="$(uv tool dir --bin):$PATH"
+          bindir="$(uv tool dir --bin)"
+          export PATH="$bindir:$PATH"
           cd "$HOME"
+          # core: the smoke script itself proves the upload components are NOT there (doctor `upload-components`,
+          # `auth check` -> UPLOAD_COMPONENT_MISSING / 32) and that the core still works without them.
+          if [ "${{ matrix.flavor }}" = core ]; then SMOKE_FLAGS="--core-only"; else SMOKE_FLAGS=""; fi
           bili2nb --help > /dev/null
           bili2notebooklm --help > /dev/null
-          python "$GITHUB_WORKSPACE/scripts/ci_smoke.py" --cmd bili2nb
-          python "$GITHUB_WORKSPACE/scripts/ci_smoke.py" --cmd bili2notebooklm
+          python "$GITHUB_WORKSPACE/scripts/ci_smoke.py" --cmd bili2nb $SMOKE_FLAGS
+          python "$GITHUB_WORKSPACE/scripts/ci_smoke.py" --cmd bili2notebooklm $SMOKE_FLAGS
 
   readme-linux:
     # Executes the README's Linux install block VERBATIM on a clean Ubuntu runner that has no uv,
     # ffmpeg or CJK font pre-installed (only the interactive `setup` and the network `git clone`
-    # are skipped; the checkout under test is installed instead of `main`).
+    # are skipped; the checkout under test is installed instead of `main`). The README block is the DEFAULT install, so
+    # what it installs is the core only: the smoke below runs in `--core-only` mode.
     name: README install block / ubuntu (verbatim)
     runs-on: ubuntu-latest
     timeout-minutes: 20
@@ -139,7 +206,7 @@ jobs:
         run: |
           export PATH="$HOME/.local/bin:$PATH"
           cd "$HOME"
-          python3 "$GITHUB_WORKSPACE/scripts/ci_smoke.py" --cmd bili2nb
+          python3 "$GITHUB_WORKSPACE/scripts/ci_smoke.py" --cmd bili2nb --core-only
 
   chromium-launch:
     # The default login browser is Playwright's bundled Chromium. Install it through bili2nb's own
@@ -159,7 +226,7 @@ jobs:
       - uses: astral-sh/setup-uv@d0cc045d04ccac9d8b7881df0226f9e82c39688e # v6.8.0
         with:
           python-version: "3.12"
-      - run: uv sync
+      - run: uv sync --extra upload  # Playwright belongs to the optional upload components
       - name: Linux system libraries + virtual display
         if: runner.os == 'Linux'
         run: |
@@ -190,7 +257,7 @@ jobs:
         run: |
           sudo apt-get update
           sudo apt-get install -y ffmpeg fonts-wqy-microhei
-      - run: uv sync
+      - run: uv sync --extra upload
       - name: Wrong expectation must be rejected
         shell: bash
         run: |
@@ -199,3 +266,11 @@ jobs:
             exit 1
           fi
           echo "OK: the smoke check failed as intended"
+      - name: A full install must NOT pass the core-only smoke (and the reverse is checked in the core-only job)
+        shell: bash
+        run: |
+          if uv run python scripts/ci_smoke.py --cmd "python -m bili2nb" --core-only; then
+            echo "::error::the core-only smoke passed on an install WITH the upload components; it can no longer fail"
+            exit 1
+          fi
+          echo "OK: the core-only smoke failed as intended"

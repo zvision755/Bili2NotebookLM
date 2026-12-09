@@ -45,10 +45,20 @@ def _part_rows(out_root: Path, video_id: str) -> tuple[list[dict], str]:
     return [by_part[n][1] for n in sorted(by_part)], title
 
 
-def collect(out_root: Path, video_id: str) -> dict:
-    """Raises NO_ARTIFACTS when nothing complete is found for `video_id` under `out_root`."""
+def _within(entry_parts, wanted: set[int]) -> bool:
+    return isinstance(entry_parts, list) and bool(entry_parts) and set(entry_parts) <= wanted
+
+
+def collect(out_root: Path, video_id: str, parts: list[int] | None = None) -> dict:
+    """What is converted for `video_id` under `out_root`. `parts=None` means EVERY converted part found on disk
+    (it accumulates over several runs); otherwise only those parts, and the upload-folder and merged files are
+    limited to the ones built only from them. `missing_parts` names the requested parts that are not converted.
+    Raises NO_ARTIFACTS when nothing complete is found."""
     out_root = Path(out_root).expanduser().absolute()
-    parts, title = _part_rows(out_root, video_id)
+    parts_all, title = _part_rows(out_root, video_id)
+    wanted = set(parts) if parts else None
+    parts = [p for p in parts_all if wanted is None or p["part"] in wanted]
+    missing_parts = sorted(wanted - {p["part"] for p in parts}) if wanted else []
     if not parts:
         raise Bili2nbError(
             "NO_ARTIFACTS",
@@ -64,9 +74,13 @@ def collect(out_root: Path, video_id: str) -> dict:
                "kind": e["kind"], "parts": e["parts"]}
               for e in (uf._merged_entries(up) if upload_ok else []) if (merged_dir / e["name"]).is_file()]
     root_files = uf.root_entries(up) if upload_ok else []
+    if wanted is not None:
+        merged = [m for m in merged if _within(m["parts"], wanted)]
+        root_files = [f for f in root_files if _within(f["parts"], wanted)]
     return {
         "status": "ok", "video_id": video_id, "video_title": title, "output_root": str(out_root),
         "output_dir": str(out_root / video_id),
+        "selection": sorted(wanted) if wanted else None, "missing_parts": missing_parts,
         "part_numbers": [p["part"] for p in parts], "parts": parts,
         "total_bytes": sum(p["audio_bytes"] + p["pdf_bytes"] for p in parts),
         "upload_dir": str(up) if upload_ok else None,

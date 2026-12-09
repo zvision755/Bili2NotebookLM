@@ -148,3 +148,11 @@
 - 测试：新增 `tests/unit/test_agent_ready.py`（32 项）；改 `test_audio_pipeline` 里一处失败 JSON 的期望（新增两个字段）；`conftest` 增加隔离锁目录的 autouse 夹具。
 - 真实 CLI 进程验证（macOS）：空目录 `artifacts` → 31；另一进程持锁时 `convert` → 29，`--wait 1` 超时 → 29。
 - 未验证：真实 NotebookLM 上的 `verify`、Windows 锁、真实 Linux VPS、`SIGKILL` 残留、Browser Skill 上传整条流程。
+
+## PR #2 合并前修复 + 自动上传改为可选组件（2026-12-09，分支 `fix/login-system-browser`，推送到 PR #2；**不合并 main**）
+- **先纠正我之前的一个错误判断**：我曾说仓库没有 CI；实际 `.github/workflows/ci.yml` 一直存在，PR #2 的第 30 次运行有 5 个 `test` 作业失败。已读取日志并逐项修复：帮助文本里混入 ANSI 转义（typer 在 CI 里强制彩色，`conftest` 加了纯文本宽帮助夹具）、`install.sh` 里 dash 对特殊内建 `:` 重定向失败会直接退出、shellcheck 与反引号、PDF 字体测试依赖宿主机字体、PowerShell 内核检查在 Linux 上误跑、Windows 无 `SIGHUP`、cp1252 默认解码与 `None` 文本头。
+- 产品缺陷（均带回归测试）：`verify` 对单 P 只传了音频的任务误报成功 → 单 P 任务期望「音频 + PDF」；`artifacts` 累计产物与所选分 P 不一致 → 新增 `--part`（URL 里的 `?p=` 同样生效），`parts`/`upload_files`/`merged_files` 随选择变化；`clean --yes` 并发安全 → 逐视频取锁并在持锁后复查任务状态；`av`/`BV` 锁标识 → 统一成规范 BV（`canonical_video_id`）；`setup --json` 仍可能交互 → 永远不提问；`AGENT_GUIDE` 的 `run` 自动上传示例补 `--upload`。
+- **定位调整**：默认安装只含转换/合并/产物管理依赖；notebooklm-py（固定 0.8.6）与 Playwright 移到 `[upload]` extra；SDK 只在需要时懒导入（`upload_support.py`，AST 测试禁止顶层导入）；新增退出码 32 `UPLOAD_COMPONENT_MISSING`；`doctor` / `setup` 在没有上传组件时不检查/不问登录；安装脚本新增 `--with-upload` / `-WithUpload`；`uv.lock` 与许可证清单同步。
+- **CI**：`test` / `chromium-launch` / `negative-control` 用 `uv sync --extra upload`；新增 `core-only` 作业（Ubuntu 3.11、Windows 3.12：不带 extra、先断言上传模块不可导入、再跑核心测试与 `ci_smoke.py --core-only`）；`tool install` 与 README 安装块覆盖核心与 `[upload]`。
+- 取舍：保留所有现有上传能力与测试，只改"默认装不装"；没有新增无关功能；没有跳过、放宽任何已有测试（唯一的测试环境差异：本机私有目录 `local-workspace/`（git 排除）加入文档路径检查的 `SKIP_DIRS`，它从不进入 CI）。
+

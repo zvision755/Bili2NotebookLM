@@ -93,7 +93,7 @@ def test_lock_is_an_os_lock_across_processes_and_dies_with_its_holder(tmp_path):
             time.sleep(60)
     """)
     env = {**os.environ, "BILI2NB_LOCK_DIR": os.environ["BILI2NB_LOCK_DIR"]}
-    child = subprocess.Popen([sys.executable, "-c", code], stdout=subprocess.PIPE, text=True, env=env)
+    child = subprocess.Popen([sys.executable, "-c", code], stdout=subprocess.PIPE, text=True, encoding="utf-8", env=env)
     try:
         assert child.stdout.readline().strip() == "held"
         with pytest.raises(Bili2nbError) as e, locking.video_lock(BV):
@@ -153,7 +153,7 @@ def test_failure_json_has_exit_code_and_retryable(code, retry):
 
 # ------------------------------------------------------------------------------------------ signals
 @posix_only
-@pytest.mark.parametrize("sig", [signal.SIGTERM, signal.SIGHUP])
+@pytest.mark.parametrize("sig", [signal.SIGTERM, getattr(signal, "SIGHUP", signal.SIGTERM)])  # no SIGHUP on Windows; the test is posix_only anyway
 def test_termination_signals_become_keyboard_interrupt_and_are_restored(sig):
     before = signal.getsignal(sig)
     restore = cli._install_termination_handlers()
@@ -182,6 +182,26 @@ def test_sigterm_during_convert_is_the_normal_interrupted_path(fake, monkeypatch
 
 
 # --------------------------------------------------------------------------------------- artifacts
+def test_av_and_bv_forms_of_one_video_share_one_lock(fake):
+    # Regression: the lock used to be keyed by whatever text the caller wrote, so av170001 and its BV twin did not collide.
+    from bili2nb.bilibili.parser import av_to_bv, canonical_video_id
+
+    assert av_to_bv(170001) == "BV17x411w7KC" and canonical_video_id("av170001") == "BV17x411w7KC"
+    assert canonical_video_id("BV17x411w7KC") == "BV17x411w7KC"
+    for held, wanted in (("https://www.bilibili.com/video/av170001", "BV17x411w7KC"),
+                         ("BV17x411w7KC", "https://www.bilibili.com/video/av170001/?p=2"), ("av170001", "BV17x411w7KC")):
+        with locking.lock_for_url(held):
+            with pytest.raises(Bili2nbError) as e, locking.lock_for_url(wanted):
+                pass
+            assert e.value.code == "BUSY"
+
+
+def test_a_command_given_the_av_form_is_busy_while_the_bv_form_is_locked(fake):
+    with locking.video_lock("BV17x411w7KC"):
+        r = runner.invoke(cli.app, ["convert", "av170001", "--output", str(fake.out), "--json"])
+    assert r.exit_code == 29 and json.loads(r.stdout)["error_code"] == "BUSY"
+
+
 def test_artifacts_lists_converted_files_offline(fake):
     done = convert_json(fake)
     r = runner.invoke(cli.app, ["artifacts", BV, "--output", str(fake.out), "--json"])
@@ -245,6 +265,49 @@ def test_artifacts_plain_text_output(fake):
     assert r.exit_code == 0 and str(fake.up) in r.stdout and "P1" in r.stdout
 
 
+def test_artifacts_part_selection_limits_parts_upload_files_and_merged_files(fake):
+    # Regression: `artifacts` used to list every part ever converted, whatever the caller selected.
+    convert_json(fake)
+    r = runner.invoke(cli.app, ["artifacts", BV, "--output", str(fake.out), "--part", "1,3", "--json"])
+    assert r.exit_code == 0, r.output
+    a = json.loads(r.stdout)
+    assert a["part_numbers"] == [1, 3] and a["selection"] == [1, 3] and a["missing_parts"] == []
+    assert a["upload_files"] and all(set(f["parts"]) <= {1, 3} for f in a["upload_files"])
+    assert len(a["upload_files"]) == 4 and a["total_bytes"] == sum(p["audio_bytes"] + p["pdf_bytes"] for p in a["parts"])
+    everything = json.loads(runner.invoke(cli.app, ["artifacts", BV, "--output", str(fake.out), "--json"]).stdout)
+    assert everything["selection"] is None and everything["part_numbers"] == [1, 2, 3] and len(everything["upload_files"]) == 6
+
+
+def test_artifacts_part_in_the_url_selects_one_part_and_unconverted_parts_are_reported(fake):
+    convert_json(fake)
+    a = json.loads(runner.invoke(cli.app, ["artifacts", f"{URL}?p=2", "--output", str(fake.out), "--json"]).stdout)
+    assert a["part_numbers"] == [2] and all(f["parts"] == [2] for f in a["upload_files"])
+    a = json.loads(runner.invoke(cli.app, ["artifacts", BV, "--output", str(fake.out), "--part", "1,9", "--json"]).stdout)
+    assert a["part_numbers"] == [1] and a["missing_parts"] == [9]
+    r = runner.invoke(cli.app, ["artifacts", BV, "--output", str(fake.out), "--part", "9", "--json"])
+    assert r.exit_code == 31 and json.loads(r.stdout)["error_code"] == "NO_ARTIFACTS"
+
+
+def test_artifacts_merged_files_follow_the_selection(fake):
+    convert_json(fake)
+    up = fake.up
+    (up / "merged").mkdir()
+    (up / "merged" / "P001-P003 series.m4a").write_bytes(b"M" * 100)
+    doc = json.loads((up / uf.UPLOAD_MANIFEST).read_text(encoding="utf-8"))
+    doc["merged"] = {"dir": "merged", "files": ["P001-P003 series.m4a"],
+                     "entries": [{"name": "P001-P003 series.m4a", "kind": "audio", "parts": [1, 2, 3]}]}
+    (up / uf.UPLOAD_MANIFEST).write_text(json.dumps(doc), encoding="utf-8")
+
+    def merged(*spec):
+        r = runner.invoke(cli.app, ["artifacts", BV, "--output", str(fake.out), *spec, "--json"])
+        return json.loads(r.stdout)
+
+    assert [m["name"] for m in merged("--part", "1-3")["merged_files"]] == ["P001-P003 series.m4a"]
+    partial = merged("--part", "1,2")  # the merged file also holds part 3, which was not selected
+    assert partial["merged_files"] == [] and partial["merged_dir"] is None
+    assert [m["name"] for m in merged()["merged_files"]] == ["P001-P003 series.m4a"]
+
+
 # ------------------------------------------------------------------------------------------ failure extras
 def test_failure_and_interrupt_extras_carry_the_manual_upload_files(fake):
     from bili2nb.importer import Importer
@@ -271,7 +334,8 @@ class FakeAdapter:
 def job(monkeypatch, fake):
     monkeypatch.setattr("bili2nb.notebook.adapter.NotebookAdapter", FakeAdapter)
     j = JobStore().create(video_key=f"{BV}_1", account_key="a", mode="auto", url=URL, options={}, video_id=BV)
-    return JobStore().update(j.job_id, notebook_id="nb123", status="completed", sources={"audio": "s1", "pdf": "s2"})
+    return JobStore().update(j.job_id, notebook_id="nb123", status="completed", sources={"audio": "s1", "pdf": "s2"},
+                              visual={"status": "ok"})
 
 
 def verify(job_id, *a):
@@ -295,6 +359,22 @@ def test_verify_missing_or_damaged_is_exit_22(job):
     FakeAdapter.sources = [SourceInfo("s1", "a", "READY")]
     code, out = verify(job.job_id)
     assert code == 22 and out["missing"] == ["pdf"] and out["retryable"] is True
+
+
+def test_verify_single_part_upload_that_stopped_after_the_audio_is_not_ok(job):
+    # Regression: only the audio was registered (the PDF upload never completed). The job must NOT verify as ok.
+    JobStore().update(job.job_id, sources={"audio": "s1"})
+    FakeAdapter.sources = [SourceInfo("s1", "a", "READY")]
+    code, out = verify(job.job_id)
+    assert code == 22 and out["status"] == "mismatch" and out["error_code"] == "UPLOAD_FAILED"
+    assert out["missing"] == ["pdf"] and out["expected_sources"] == 2 and out["ready_sources"] == 1
+
+
+def test_verify_single_part_without_keyframe_pdf_only_expects_the_audio(job):
+    JobStore().update(job.job_id, sources={"audio": "s1"}, visual={"status": "skipped"})
+    FakeAdapter.sources = [SourceInfo("s1", "a", "READY")]
+    code, out = verify(job.job_id)
+    assert code == 0 and out["status"] == "ok" and out["expected_sources"] == 1
 
 
 def test_verify_still_processing_is_exit_23(job):

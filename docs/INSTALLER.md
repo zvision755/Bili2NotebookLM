@@ -29,13 +29,14 @@ irm https://raw.githubusercontent.com/zvision755/Bili2NotebookLM/main/install.ps
 | `--ref REF` / `-Ref REF` | 分支或标签，默认 `main`（发布后可改成标签） |
 | `--source SRC` / `-Source SRC` | 本地目录/压缩包或 https 归档 URL（测试用，指向本地检出） |
 | `--python VER` / `-Python VER` | uv 使用的 Python 版本，默认 3.12 |
+| `--with-upload` / `-WithUpload` | 同时装**可选**的自动上传组件（`bili2nb[upload]`：notebooklm-py、Playwright、curl_cffi）。**默认不装**：核心（转换、合并、产物）不需要它们，也不需要登录 Google。以后补装：重新运行并加这个选项 |
 | `--work-dir DIR` / `-WorkDir DIR` | 装完并通过 `doctor` 后运行 `bili2nb setup --work-dir DIR --no-login`，只记录工作目录，**不登录**；写进计划，所以那一次确认已经覆盖它；`--uninstall` 时忽略。不加则行为不变 |
 | `--offer-work-dir DIR` / `-OfferWorkDir DIR` | 双击包装脚本用：在打印计划**之前**问"把本文件夹 DIR 设为工作目录吗？[y/N]"（见「双击安装包」）。需要终端，没有终端就跳过；`--dry-run` 只提示"会问"；同时给了 `--work-dir` 则以后者为准 |
 | `--uninstall` / `-Uninstall` | 卸载 `bili2nb`（不删工作目录、任务库、Google 登录状态） |
 | `-AllowX64Emulation`（仅 Windows） | 在 Windows 11 ARM64 上改用 x64 Python（实验性，见下） |
 | `--insecure-source` / `-InsecureSource` | **仅限本地测试，默认关闭**：允许 `--source` 是私有/局域网地址上的 `http://` URL（见「本地测试包」） |
 
-环境变量等价：`BILI2NB_REF`、`BILI2NB_SOURCE`、`BILI2NB_PYTHON`；PowerShell 还有 `BILI2NB_YES=1`、`BILI2NB_DRY_RUN=1`、`BILI2NB_NO_SYSTEM_PACKAGES=1`、`BILI2NB_UNINSTALL=1`、`BILI2NB_ALLOW_X64_EMULATION=1`（因为 `irm | iex` 没法传参数）。`BILI2NB_UV_INSTALLER_URL` 可覆盖 uv 安装器地址（只接受 https）。
+环境变量等价：`BILI2NB_WITH_UPLOAD=1`（sh 与 PowerShell 都认）、`BILI2NB_REF`、`BILI2NB_SOURCE`、`BILI2NB_PYTHON`；PowerShell 还有 `BILI2NB_YES=1`、`BILI2NB_DRY_RUN=1`、`BILI2NB_NO_SYSTEM_PACKAGES=1`、`BILI2NB_UNINSTALL=1`、`BILI2NB_ALLOW_X64_EMULATION=1`（因为 `irm | iex` 没法传参数）。`BILI2NB_UV_INSTALLER_URL` 可覆盖 uv 安装器地址（只接受 https）。
 
 重复运行就是升级（`uv tool install --force --refresh`）。
 
@@ -44,9 +45,9 @@ irm https://raw.githubusercontent.com/zvision755/Bili2NotebookLM/main/install.ps
 1. 识别系统与架构；不支持的组合给出提示并退出（见退出码）。
 2. 缺 `uv` 就下载并运行 uv 官方安装器（`https://astral.sh/uv/install.sh` / `install.ps1`），并设 `UV_NO_MODIFY_PATH=1`，让 PATH 只在第 5 步统一修改一次。
 3. 缺 `ffmpeg`/`ffprobe` 就装：**macOS**：有 Homebrew 先 `brew install ffmpeg`，没有 Homebrew 或 brew 失败就**自己下载**静态版（见下"macOS 的 ffmpeg 下载"），不需要 Homebrew；Linux 用 `apt-get`（`ffmpeg` + `fonts-wqy-microhei`）/ `dnf`（`ffmpeg-free` + `wqy-microhei-fonts`）/ `pacman`（`ffmpeg` + `wqy-microhei`）/ `zypper`（`ffmpeg` + `wqy-microhei-fonts`）；其他发行版或没有 sudo/root 时给出手动步骤；Windows `winget install --id Gyan.FFmpeg -e`。执行前**先打印整份计划并要求确认**（`--yes` 跳过）；没有终端又没给 `--yes` 就直接退出（退出码 3），什么都不改。除 ffmpeg 的系统包安装外不需要 sudo/管理员，改动只发生在用户级目录；ffmpeg 已存在就跳过。失败时会列出"这次已经改了什么"和回滚办法。
-4. `uv tool install --force --refresh --python 3.12 --overrides <临时文件> <来源>`：隔离环境，Python 由 uv 提供，**不需要系统 Python 和 git**。
+4. `uv tool install --force --refresh --python 3.12 --overrides <临时文件> <来源>`：隔离环境，Python 由 uv 提供，**不需要系统 Python 和 git**。默认只装核心；带 `--with-upload` 时来源写成 `bili2nb[upload] @ <归档 URL>`（本地目录则是 `<路径>[upload]`），额外装上传组件。
 5. 若 `uv tool dir --bin` 不在 PATH，运行 `uv tool update-shell`（追加一行 PATH 到 shell 启动文件，如 `~/.zshenv`、`~/.bashrc`、`~/.profile`；Windows 改用户 PATH），并提示重新打开终端。
-6. 运行 `bili2nb doctor`，提示下一步 `bili2nb setup`。
+6. 运行 `bili2nb doctor`，提示下一步：默认（只装核心）提示直接 `bili2nb <链接>` 转换，并说明加 `--with-upload` 才有自动上传；带 `--with-upload` 时提示你自己运行 `bili2nb setup` 登录 Google。
 7. 仅当给了 `--work-dir` / `-WorkDir`（或在 `--offer-work-dir` 里回答了 y）：运行 `bili2nb setup --work-dir <目录> --no-login`。这是脚本唯一会运行的 `setup` 形式，且只写入工作目录配置；它在计划里单独列为第 7 步。该步失败时脚本明确提示"bili2nb 已装好，只是工作目录没设成"并给出手动命令，以退出码 15 结束（`doctor` 失败的 14 优先），不把安装说成失败。
 **脚本永远不登录 Google，也不读取、打印任何 Google 凭证**（登录要你自己运行 `bili2nb setup` 或 `bili2nb auth login`；设过工作目录后提示的是后者）。
 

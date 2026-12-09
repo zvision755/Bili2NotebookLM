@@ -470,6 +470,7 @@ def test_module_never_imports_notebook_code():
     code = ("import sys, bili2nb.uploadfolder;"
             "print([m for m in sys.modules if m == 'notebooklm' or m == 'bili2nb.notebook'])")
     out = subprocess.run([sys.executable, "-I", "-c", code], check=False, capture_output=True, text=True,
+                         encoding="utf-8", errors="replace",
                          env={**os.environ, "PYTHONPATH": str(Path(uf.__file__).parents[1])})
     assert out.stdout.strip() == "[]", out.stdout + out.stderr
 

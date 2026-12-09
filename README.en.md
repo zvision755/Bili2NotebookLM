@@ -14,10 +14,12 @@ It downloads the audio, picks key frames into a PDF and finishes with **one fold
 
 After converting, in a terminal it asks you two things (either can simply be skipped): **whether to merge parts** (for when there are more files than a NotebookLM notebook's source limit; the merged files go into a `merged` subfolder of that folder, the per-part files in the root stay as they are, and you are told what to upload first and from which part to continue), and **whether to upload automatically** to NotebookLM (default: no). **Signing in to Google and automatic upload are both optional**: only if you choose automatic upload does it check the sign-in (and guide you through it), then create a notebook, upload, wait for READY and print the notebook link. A non-terminal run (pipe, `--json`) only converts and neither merges nor uploads unless options explicitly ask for it. `bili2nb convert <URL>` only converts (asks nothing) and `bili2nb import <URL>` explicitly asks for the automatic upload.
 
+**The core and the automatic upload are two layers**: the default install contains only what conversion, merging and artifact management (`artifacts` / `status` / `jobs` / `clean`) need. **It does not install notebooklm-py or Playwright and needs no Google sign-in, yet the whole core works.** The automatic upload is an **optional component** (`bili2nb[upload]`, install steps below); without it, choosing upload makes the tool finish the conversion first and then exit with code **32** (`UPLOAD_COMPONENT_MISSING`) and tell you how to install it. The converted files stay as they are and can always be dragged into a knowledge base by hand.
+
 **Multi-part videos are processed in full by default**: every part gets its own audio and PDF; with automatic upload all parts go into **one** notebook. NotebookLM does the transcription and summarising itself; nothing runs locally (no Whisper, no LLM calls).
 
 > A local command-line tool. **macOS** has been fully verified for real (including a real NotebookLM import). **macOS / Windows / Linux** are all tested automatically by GitHub Actions (install, offline tests, `doctor`, global command start-up), but real Google sign-in and NotebookLM import on Windows and Linux are not verified yet. Only process public videos you are allowed to access, respect Bilibili's rules and copyright; media files stay on your computer.
-> The NotebookLM part relies on the **unofficial** library [notebooklm-py](https://github.com/teng-lin/notebooklm-py) (pinned to 0.8.6); Google may change its interface at any time and break it.
+> The optional automatic upload relies on the **unofficial** library [notebooklm-py](https://github.com/teng-lin/notebooklm-py) (pinned to 0.8.6); Google may change its interface at any time and break it. It is not part of the core acceptance: a real NotebookLM import has only been verified by hand on macOS, everything else is mock testing and must not be read as real acceptance.
 
 ## One-line install
 
@@ -35,9 +37,10 @@ Windows (PowerShell, x64; native install on Windows ARM64 is not supported yet):
 irm https://raw.githubusercontent.com/zvision755/Bili2NotebookLM/main/install.ps1 | iex
 ```
 
-The script first prints what it is about to do, then installs uv (the official installer) and a missing ffmpeg (on macOS it downloads a signed static build into `~/.local/share/bili2nb/tools`, no Homebrew needed; apt/dnf/pacman/zypper on Linux, winget on Windows; it asks first when sudo is needed), then uses uv to install the `bili2nb` / `bili2notebooklm` commands (you need neither Python nor git), and finally runs `bili2nb doctor`. It does **not** sign in to Google for you: run `bili2nb setup` yourself afterwards. To have the installer also set a folder as the work directory, add `--work-dir DIR` (PowerShell: `-WorkDir DIR`); it only records the folder and does not sign in.
+The script first prints what it is about to do, then installs uv (the official installer) and a missing ffmpeg (on macOS it downloads a signed static build into `~/.local/share/bili2nb/tools`, no Homebrew needed; apt/dnf/pacman/zypper on Linux, winget on Windows; it asks first when sudo is needed), then uses uv to install the `bili2nb` / `bili2notebooklm` commands (you need neither Python nor git), and finally runs `bili2nb doctor`. By default it installs **the core only** (convert, merge, artifacts) and does not download notebooklm-py / Playwright; afterwards `bili2nb <URL>` converts right away and needs no Google sign-in. For the automatic upload add `--with-upload` (PowerShell: `-WithUpload`; or set `BILI2NB_WITH_UPLOAD=1`) and then run `bili2nb setup` yourself to sign in to Google (the script does **not** sign in for you). To have the installer also set a folder as the work directory, add `--work-dir DIR` (PowerShell: `-WorkDir DIR`); it only records the folder and does not sign in.
 
 - To read it before running it: download `install.sh` (or `install.ps1`) first; add `--dry-run` (PowerShell: `-DryRun`) to only print the plan and change nothing.
+- To add the automatic upload later, run the same command again with `--with-upload` (`-WithUpload`).
 - To skip the questions add `--yes` (`-Yes`); to keep the script away from system packages add `--no-system-packages` (`-NoSystemPackages`). Passing options through a pipe: `... | sh -s -- --yes`.
 - Running the same command again upgrades. Uninstall: `sh install.sh --uninstall` (PowerShell: `.\install.ps1 -Uninstall`) or `uv tool uninstall bili2nb`; your work directory and Google sign-in are not deleted.
 
@@ -62,12 +65,12 @@ uv tool update-shell          # then close and reopen PowerShell
 # 3. Check the environment (it tells you how to install anything that is missing)
 bili2nb doctor
 
-# 4. First-time setup (choose a work directory + sign in to Google), then just use it
+# 4. First-time setup (choose a work directory; it only guides the Google sign-in if the upload components are installed), then just use it
 bili2nb setup
 bili2nb BV1VV4y1V7Pz
 ```
 
-Sign-in works the same on all three systems: it automatically uses the **system browser** already on your computer (Windows prefers Edge, then Chrome; macOS / Linux prefer Chrome, then Edge) and **never downloads a browser engine**. To choose one, use `bili2nb setup --browser msedge` (or `chrome`). The default work directory is `%APPDATA%\Bili2NotebookLM`.
+(Only needed once you have installed the optional upload components.) Sign-in works the same on all three systems: it automatically uses the **system browser** already on your computer (Windows prefers Edge, then Chrome; macOS / Linux prefer Chrome, then Edge) and **never downloads a browser engine**. To choose one, use `bili2nb setup --browser msedge` (or `chrome`). The default work directory is `%APPDATA%\Bili2NotebookLM`.
 
 ### macOS (Terminal)
 
@@ -85,12 +88,12 @@ uv tool update-shell          # then reopen the terminal
 # 3. Check the environment
 bili2nb doctor
 
-# 4. First-time setup (choose a work directory + sign in to Google), then just use it
+# 4. First-time setup (choose a work directory; it only guides the Google sign-in if the upload components are installed), then just use it
 bili2nb setup
 bili2nb BV1VV4y1V7Pz
 ```
 
-Sign-in automatically uses your installed **Chrome** (Edge if there is none) and never downloads a browser engine; to choose, use `bili2nb setup --browser msedge`. The default work directory is `~/Library/Application Support/Bili2NotebookLM`.
+(Only needed once you have installed the optional upload components.) Sign-in automatically uses your installed **Chrome** (Edge if there is none) and never downloads a browser engine; to choose, use `bili2nb setup --browser msedge`. The default work directory is `~/Library/Application Support/Bili2NotebookLM`.
 
 ### Linux (Debian / Ubuntu as an example)
 
@@ -102,7 +105,7 @@ cd Bili2NotebookLM
 uv tool install . --overrides overrides.txt
 uv tool update-shell                                  # then reopen the terminal
 bili2nb doctor
-bili2nb setup                                         # signing in to Google needs a graphical desktop (it uses your installed Chrome / Edge and downloads no browser engine)
+bili2nb setup                                         # only picks the work directory; with the upload components installed, signing in to Google needs a graphical desktop (it uses your installed Chrome / Edge and downloads no browser engine)
 ```
 
 ### After installing
@@ -139,6 +142,16 @@ bili2notebooklm --help
 `--overrides overrides.txt` removes the duplicate OpenCV package that scenedetect drags in (`opencv-python` and `opencv-python-headless` share one `cv2` folder and conflict).
 
 Reinstall after updating the code: `uv tool install --force . --overrides overrides.txt`. Uninstall: `uv tool uninstall bili2nb`.
+
+**For the automatic upload (optional)**: reinstall from the project folder with the `upload` extra. It adds notebooklm-py (pinned to 0.8.6), curl_cffi and Playwright (used only for sign-in, with your system browser; no browser engine is downloaded):
+
+```bash
+uv tool install --force ".[upload]" --overrides overrides.txt
+bili2nb doctor        # now also shows the upload checks
+bili2nb setup         # choose the work directory and sign in to Google
+```
+
+Without it, `convert`, `prepare`, `run --no-upload`, `artifacts`, `status`, `jobs`, `clean`, `doctor` and `setup` all work as usual (`setup --json` never waits for input; `setup` without `--json` only picks the work directory and does not guide a sign-in). Commands that need the upload components (`import`, `run --upload`, `auth login` / `auth check`, `verify`, `retry`) first finish whatever conversion they can, then exit with code 32 and print the install command.
 
 ## Usage (like yt-dlp)
 
@@ -304,12 +317,12 @@ Full conventions: [docs/AGENT_GUIDE.md](docs/AGENT_GUIDE.md) (Chinese). In short
 | Python | **≥ 3.11** | The full test suite passes in CI on 3.11 and 3.12 (Ubuntu, Windows; 3.12 on macOS); `uv tool install` picks 3.14 by default, the README install block on Ubuntu was verified with 3.14.4 passing `doctor` and a smoke test, and the dev machine also ran the full tests on 3.14.7; 3.13 / 3.15 not tried |
 | System tools | **ffmpeg + ffprobe** (tried with 9.0.2) | Used to check the audio and transcode when necessary; not installed with the Python package; the macOS one-click installer downloads it, or install it yourself (PATH is checked first, then `~/.local/share/bili2nb/tools`) |
 | Bilibili download | `yt-dlp` (Python package, locked at 2026.10.26, requires ≥ 2026.1.1) | Used as a library, **no separate yt-dlp command needed**; upgrade it when Bilibili changes |
-| NotebookLM | `notebooklm-py[browser,impersonate]` **==0.8.6** (unofficial, MIT) | Brings playwright (sign-in only) and curl_cffi (required for uploads); `--browser chrome` uses the system Chrome, no download |
+| Automatic upload (**optional**, `bili2nb[upload]`) | `notebooklm-py[browser,impersonate]` **==0.8.6** (unofficial, MIT) | **Not** in the default install; brings playwright (sign-in only) and curl_cffi (required for uploads); `--browser chrome` uses the system Chrome, no download |
 | Image processing | `opencv-python-headless`, `numpy`, `scenedetect` | See below |
 | PDF | `reportlab` (generate), `pillow` (read image sizes), `pypdf` (check) | See below |
 | Command line | `typer` | |
 
-No Whisper / OCR / LLM dependencies. The install is about 400 MB (OpenCV and Playwright take most of it).
+No Whisper / OCR / LLM dependencies. The default (core) install is mostly OpenCV and the other frame-processing libraries; the optional upload components add Playwright, curl_cffi and more (the real size is whatever `uv tool install` downloads; no fixed figure is quoted here).
 
 ## How convert turns a video into a "keyframe PDF"
 
@@ -363,6 +376,10 @@ bili2notebooklm retry <job_id>       # continue from the last checkpoint, no sec
 
 For rate limiting and network errors the tool retries automatically up to 8 times (waits of 2, 4, 8, 16, 30, 30, 30 s plus a little jitter); if it still fails, the job is kept for you to `retry`. Read-only requests such as listing a notebook's sources have their own internal retries (up to 6; that large response often drops mid-way on notebooks with many sources) and the list is read in full only once per run. Ctrl-C marks the job interrupted, which can also be `retry`-ed. The underlying cause is shown as `detail` by `bili2nb status <job_id>`, and the full story is in `logs/<job_id>.log` in the work directory (no cookies or tokens).
 
+### Upload components not installed (UPLOAD_COMPONENT_MISSING, exit code 32)
+
+The default install has no automatic upload. When upload is chosen (`import`, `run --upload`) the tool **finishes the conversion first**, then exits with 32 and prints the install command and the `upload_dir`; in `--json`, `retryable` is `false` (retrying is pointless until the upload components are installed). Once installed, `bili2nb retry <job_id>` (or another `import`) continues without converting again.
+
 ### Sign-in expired (AUTH_REQUIRED, exit code 20)
 
 `bili2nb <URL>` (the default flow when you do not choose upload) and `convert` are unaffected; `import` (or choosing automatic upload) checks the sign-in after the conversion and reports `AUTH_REQUIRED`; the converted files are still there, ready to upload by hand. Fix:
@@ -385,7 +402,7 @@ bili2notebooklm retry <job_id>       # or simply import again
 | 27 | Source count / size over the account limit (does not fit even with merged parts; **no notebook was created**) | 30 | Job not found |
 | 28 | The video's parts do not match the existing job record (re-import with `--force-new`) | 130 | Interrupted by the user |
 | 29 | Another bili2nb process is already working on the same video (retryable; add `--wait SECONDS` to queue) | 31 | No artifacts for this video yet (run convert first; returned by `artifacts`) |
-| 1 | Internal error | | |
+| 1 | Internal error | 32 | The optional automatic-upload components are not installed (the conversion is done and kept; install `bili2nb[upload]` as told and retry) |
 
 ## Credentials and privacy
 

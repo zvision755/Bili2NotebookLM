@@ -15,7 +15,7 @@ import tempfile
 from importlib import metadata
 from pathlib import Path
 
-from bili2nb import config
+from bili2nb import config, upload_support
 from bili2nb.i18n import t
 from bili2nb.media import audio, pdf, tools
 from bili2nb.notebook import auth, sdk_compat
@@ -130,26 +130,35 @@ def run_checks(online: bool = False) -> dict:
                                  t("重新安装：uv tool install --force . --overrides overrides.txt",
                                    "Reinstall: uv tool install --force . --overrides overrides.txt")))
 
-    try:
-        ver = metadata.version("notebooklm-py")
-        if ver == EXPECTED_NOTEBOOKLM_PY:
-            checks.append(_check("notebooklm-py", "ok", ver))
-        else:
-            checks.append(_check("notebooklm-py", "warn", ver,
-                                 t(f"本项目只验证过 {EXPECTED_NOTEBOOKLM_PY}，其他版本可能不兼容",
-                                   f"Only {EXPECTED_NOTEBOOKLM_PY} has been verified; other versions may be incompatible")))
-    except metadata.PackageNotFoundError:
-        checks.append(_check("notebooklm-py", "fail", t("未安装", "not installed"), t("重新安装本工具", "Reinstall this tool")))
+    with_upload = upload_support.available()
+    if with_upload:
+        try:
+            ver = metadata.version("notebooklm-py")
+            if ver == EXPECTED_NOTEBOOKLM_PY:
+                checks.append(_check("notebooklm-py", "ok", ver))
+            else:
+                checks.append(_check("notebooklm-py", "warn", ver,
+                                     t(f"本项目只验证过 {EXPECTED_NOTEBOOKLM_PY}，其他版本可能不兼容",
+                                       f"Only {EXPECTED_NOTEBOOKLM_PY} has been verified; other versions may be incompatible")))
+        except metadata.PackageNotFoundError:
+            checks.append(_check("notebooklm-py", "fail", t("未安装", "not installed"), t("重新安装本工具", "Reinstall this tool")))
 
-    problems = sdk_compat.check()
-    if problems:
-        checks.append(_check("sdk-compat", "fail", "；".join(problems),
-                             t("保持 notebooklm-py==0.8.6（uv tool install --force . --overrides overrides.txt）；"
-                               "不要手动升级 SDK。详见 docs/SDK_PRIVATE_API.md",
-                               "Keep notebooklm-py==0.8.6 (uv tool install --force . --overrides overrides.txt); "
-                               "do not upgrade the SDK by hand. See docs/SDK_PRIVATE_API.md")))
+        problems = sdk_compat.check()
+        if problems:
+            checks.append(_check("sdk-compat", "fail", "；".join(problems),
+                                 t("保持 notebooklm-py==0.8.6（uv tool install --force . --overrides overrides.txt）；"
+                                   "不要手动升级 SDK。详见 docs/SDK_PRIVATE_API.md",
+                                   "Keep notebooklm-py==0.8.6 (uv tool install --force . --overrides overrides.txt); "
+                                   "do not upgrade the SDK by hand. See docs/SDK_PRIVATE_API.md")))
+        else:
+            checks.append(_check("sdk-compat", "ok", t(f"私有接口检查通过（已验证版本 {sdk_compat.PINNED_SDK}）", f"private-API check passed (verified version {sdk_compat.PINNED_SDK})")))
+
     else:
-        checks.append(_check("sdk-compat", "ok", t(f"私有接口检查通过（已验证版本 {sdk_compat.PINNED_SDK}）", f"private-API check passed (verified version {sdk_compat.PINNED_SDK})")))
+        checks.append(_check("upload-components", "ok", t(
+            "未安装（可选）：转换、合并、artifacts 不需要；自动上传和 Google 登录要它。安装：" + upload_support.INSTALL_HINT,
+            "not installed (optional): convert, merge and artifacts do not need it; automatic upload and the Google login do. "
+            "To add it: " + upload_support.INSTALL_HINT),
+            t("需要时安装：", "To add it: ") + upload_support.INSTALL_HINT))
 
     if pdf.cjk_font_embedded():
         checks.append(_check("pdf-font", "ok", t(f"中文字体将嵌入 PDF（{pdf.FONT}）", f"a CJK font will be embedded in the PDF ({pdf.FONT})")))
@@ -174,27 +183,31 @@ def run_checks(online: bool = False) -> dict:
         else:
             checks.append(_check("work-dir", "ok", t(f"{wd}（剩余 {free_gb:.0f} GB）", f"{wd} ({free_gb:.0f} GB free)")))
 
-    storage = _storage_path()
-    if storage.exists():
-        checks.append(_check("google-login", "ok", t("本机已有登录状态（只检查文件是否存在，未联网）",
-                                       "a saved login exists on this computer (only checks that the file exists; no network)")))
-    else:
-        checks.append(_check("google-login", "warn", t("尚未登录 Google", "not signed in to Google"),
-                             t("运行：bili2nb setup（或 bili2nb auth login）。未登录时 convert 仍可用，import 不可用",
-                               "Run: bili2nb setup (or bili2nb auth login). Without a login, convert still works but import does not")))
+    if with_upload:
+        storage = _storage_path()
+        if storage.exists():
+            checks.append(_check("google-login", "ok", t("本机已有登录状态（只检查文件是否存在，未联网）",
+                                           "a saved login exists on this computer (only checks that the file exists; no network)")))
+        else:
+            checks.append(_check("google-login", "warn", t("尚未登录 Google", "not signed in to Google"),
+                                 t("运行：bili2nb setup（或 bili2nb auth login）。未登录时 convert 仍可用，import 不可用",
+                                   "Run: bili2nb setup (or bili2nb auth login). Without a login, convert still works but import does not")))
 
-    system = auth.system_browsers()
-    if system:
-        checks.append(_check("login-browser", "ok", t(f"检测到系统浏览器：{'、'.join(system)}（登录默认使用 {system[0]}，无需下载）",
-                                         f"system browser found: {', '.join(system)} (sign-in uses {system[0]} by default; nothing to download)")))
-    else:
-        checks.append(_check(
-            "login-browser", "warn", t("没有检测到系统浏览器（Chrome / Edge）", "no system browser found (Chrome / Edge)"),
-            t(f"请安装 Chrome 或 Edge；或登录时明确同意下载 Playwright Chromium（约 {auth.CHROMIUM_DOWNLOAD_MB} MB）：bili2nb auth login --browser chromium",
-              f"Install Chrome or Edge, or explicitly agree to download Playwright Chromium (about {auth.CHROMIUM_DOWNLOAD_MB} MB): bili2nb auth login --browser chromium"),
-        ))
+        system = auth.system_browsers()
+        if system:
+            checks.append(_check("login-browser", "ok", t(f"检测到系统浏览器：{'、'.join(system)}（登录默认使用 {system[0]}，无需下载）",
+                                             f"system browser found: {', '.join(system)} (sign-in uses {system[0]} by default; nothing to download)")))
+        else:
+            checks.append(_check(
+                "login-browser", "warn", t("没有检测到系统浏览器（Chrome / Edge）", "no system browser found (Chrome / Edge)"),
+                t(f"请安装 Chrome 或 Edge；或登录时明确同意下载 Playwright Chromium（约 {auth.CHROMIUM_DOWNLOAD_MB} MB）：bili2nb auth login --browser chromium",
+                  f"Install Chrome or Edge, or explicitly agree to download Playwright Chromium (about {auth.CHROMIUM_DOWNLOAD_MB} MB): bili2nb auth login --browser chromium"),
+            ))
 
-    if online:
+    if online and not with_upload:
+        checks.append(_check("notebooklm-online", "warn", t("未安装上传组件，无法联网检查", "upload components not installed; cannot check online"),
+            t("先安装：", "Install first: ") + upload_support.INSTALL_HINT))
+    elif online:
         from bili2nb.errors import Bili2nbError
         from bili2nb.notebook.adapter import NotebookAdapter
 

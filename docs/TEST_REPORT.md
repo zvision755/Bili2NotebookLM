@@ -805,3 +805,31 @@ SceneDetect 失败 → 回退定时取帧并写 warning（单元测试覆盖）�
 - 真实 CLI 进程（`BILI2NB_HOME`、`BILI2NB_LOCK_DIR` 指向临时目录）：`artifacts BV… --json` 空目录 → 退出码 31；另一 Python 进程持有该视频锁时 `convert --json` → 退出码 29，`--wait 1` 超时 → 29，JSON 含 `lock_holder`。
 
 **未验证（BLOCKED / 未做）**：真实 NotebookLM 上的 `verify`；Windows 文件锁与 Ctrl-Break；真实 Linux VPS；`SIGKILL` 后工作目录残留；Browser Skill 上传整条流程；本轮未做真实 Bilibili 下载或 Google 操作。
+
+## PR #2 合并前修复 + 自动上传改为可选组件（2026-12-09，macOS，离线 + 本机真实 CLI 进程；**不是真实 NotebookLM 验收**）
+
+**结果：本机离线范围内 PASS；GitHub Actions 的结果以推送后的实际运行为准（本条写成时尚未取得，见下方"CI"）。**
+
+**先如实更正一处错误**：此前我曾说仓库没有 CI。实际 `.github/workflows/ci.yml` 一直存在，PR #2 的第 30 次运行有 **5 个 `test` 作业失败**。本轮已读取失败日志并逐项修复（根因：帮助文本里混入 ANSI 转义；`install.sh` 在 dash 下对特殊内建 `:` 重定向失败直接退出；字体缺失；shellcheck / 反引号；Linux 上的 pwsh 路径；Windows 上的 `SIGHUP`、cp1252 编码与 `None` 文本）。
+
+### 本机验证（真实运行，数字来自实际输出）
+- `uv run pytest`（完整环境，含上传组件）：**1159 通过、12 跳过、0 失败**（101 s）。
+- `GITHUB_ACTIONS=true NO_COLOR=1 uv run pytest`（模拟 CI 的强制彩色/环境变量）：**1159 通过、12 跳过、0 失败**（104 s）。
+- 12 个跳过**全部**是"本机没装 pwsh"（`test_installers.py` 的 PowerShell 用例：1+1+1+9），没有任何为掩盖缺陷而加的跳过；本轮对测试只增不减，没有放宽既有断言。
+- **核心专用环境**（独立虚拟环境，**确认未安装 notebooklm-py 与 playwright**，`find_spec` 均为 `None`）：`pytest tests/unit/test_optional_upload.py tests/unit/test_ci_smoke.py` → **21 通过、3 跳过**（3 个跳过是只有带上传组件才能跑的完整模式用例，已在完整环境跑过）。同环境下真实 CLI：`doctor` 不检查登录且 `upload-components` 项为 ok；`auth check` → 退出码 **32**；`setup --json` 不交互、`login=skipped`；`artifacts … --json` 空目录 → 31；`verify no-such-job --json` → 30；`scripts/ci_smoke.py --core-only` 通过。
+- `uv run ruff check src tests scripts`：`All checks passed!`；`actionlint .github/workflows/ci.yml`：无输出（干净）；`shellcheck -s sh install.sh`：干净（上轮报告里"本机 shellcheck 对 install.sh 报告问题"的既有失败已修复）。`scripts/make_release.sh` 有一条 info 级 SC2015，该文件本轮未改动，测试与 CI 也不检查它，未处理。
+- `uv tool install` 的本地源写法 `<绝对路径>[upload]` 经 `uv pip install --dry-run` 确认可被解析（离线下仅因拉不到 playwright 而无法完成解析，不是写法错误）。
+
+### 本轮修复的产品缺陷（均带回归测试）
+`verify` 对单 P 只上传了音频却报成功（现在单 P 任务期望"音频 + PDF"）；`artifacts` 累计产物与所选分 P 不一致（新增 `--part`，URL 中的 `?p=` 同样生效）；`clean --yes` 并发不安全（逐视频取锁并持锁后复查）；`av` / `BV` 锁标识不统一（统一规范化为 BV）；`setup --json` 仍可能交互（`--json` 下绝不提问）；AGENT_GUIDE 中 `run` 自动上传示例缺 `--upload`。
+
+### 定位调整（自动上传改为可选）
+默认安装只含转换 / 合并 / 产物管理依赖；`notebooklm-py`（固定 0.8.6）与 Playwright 移到 `[upload]` extra，SDK 懒导入（AST 测试禁止顶层导入）；新增退出码 **32** `UPLOAD_COMPONENT_MISSING`（`retryable=false`，带 `install_hint`）；安装脚本新增 `--with-upload` / `-WithUpload` / `BILI2NB_WITH_UPLOAD=1`。现有上传能力与测试全部保留，但不再作为核心验收目标。
+
+### CI
+`ci.yml` 调整：`test` / `chromium-launch` / `negative-control` 使用 `--extra upload`；新增 `core-only` 作业（Ubuntu 3.11、Windows 3.12：不带 extra，先断言上传模块不可导入，再跑核心测试与 `ci_smoke.py --core-only`）；`install-as-tool` 与 README 安装块覆盖核心与 `[upload]` 两种。**推送后的实际运行结果见 PR #2 的 Checks，本条不预先声称全绿。**
+
+### 未验证（BLOCKED / 未做）
+- **本机没有 pwsh**：`install.ps1` 的解析与逻辑测试在本机全部跳过，只能依赖 GitHub Actions 的 Linux/Windows 作业验证；`install.ps1` 的 `-WithUpload` 改动本机只做了 ASCII 检查与人工审阅。
+- 真实 Windows 上的文件锁、Ctrl-Break、`install.ps1` 实际安装；真实 Linux VPS；`SIGKILL` 后工作目录残留。
+- 真实 NotebookLM 上的上传、`verify`；Browser Skill 的整条上传流程。本轮**没有**做真实 Bilibili 下载，**没有**任何 Google / NotebookLM 操作；所有"上传"相关结论来自 SDK 模拟测试，**不能冒充真实验收**。

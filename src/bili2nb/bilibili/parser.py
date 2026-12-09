@@ -112,6 +112,38 @@ def parse_url(url: str, resolver: Callable[[str], str] = resolve_short) -> Video
     return VideoRef(video_id=vid, part=part)
 
 
+# Public, deterministic av <-> BV mapping (no network). Used only to give ONE video ONE identity (locks).
+_BV_TABLE = "FcwAPNKTMug3GV5Lj7EJnHpWsx4tb8haYeviqBz6rkCy12mUSDQX9RdoZf"
+_BV_XOR = 23442827791579
+_BV_MASK = 2251799813685247
+_BV_MAX_AID = 1 << 51
+
+
+def av_to_bv(aid: int) -> str:
+    """`170001` -> `BV17x411w7KC`. Raises ValueError for an id outside the 51-bit range."""
+    if not 0 < aid < _BV_MAX_AID:
+        raise ValueError("av number out of range")
+    chars = list("BV1000000000")
+    n = (_BV_MAX_AID | aid) ^ _BV_XOR
+    for i in range(11, 2, -1):
+        chars[i] = _BV_TABLE[n % 58]
+        n //= 58
+    chars[3], chars[9] = chars[9], chars[3]
+    chars[4], chars[7] = chars[7], chars[4]
+    return "".join(chars)
+
+
+def canonical_video_id(video_id: str) -> str:
+    """One name per video: an `av123` id becomes its `BV...` form; a BV id is returned as is. An id that cannot be
+    converted is returned unchanged (the caller then simply keeps using what it was given)."""
+    if video_id[:2].lower() == "av" and video_id[2:].isdigit():
+        try:
+            return av_to_bv(int(video_id[2:]))
+        except ValueError:
+            return video_id
+    return video_id
+
+
 def safe_name(s: str, max_len: int = 60) -> str:
     """Filesystem-safe fragment (no separators / control chars), length-trimmed."""
     s = re.sub(r'[\x00-\x1f/\\:*?"<>|]+', "_", s).strip(" ._")

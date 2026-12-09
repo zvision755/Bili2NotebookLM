@@ -344,6 +344,7 @@ def test_prepare_module_never_imports_notebook_code():
             "bad=[m for m in sys.modules if m=='notebooklm' or m.startswith('notebooklm.') or m=='bili2nb.notebook'];"
             "print(bad)")
     out = subprocess.run([sys.executable, "-I", "-c", code], check=False, capture_output=True, text=True,
+                         encoding="utf-8", errors="replace",
                          env={**os.environ, "PYTHONPATH": str(Path(prepare.__file__).parents[1])})
     assert out.stdout.strip() == "[]", out.stdout + out.stderr
 

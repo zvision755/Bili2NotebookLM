@@ -186,3 +186,20 @@ BLOCKED（不使用 CI；需要用户在真实机器上跑，清单见 [INSTALLE
 BLOCKED / 未验证：6. `verify` 针对真实 NotebookLM；7. Windows 文件锁与 Ctrl-Break；8. 真实 Linux VPS；9. Browser Skill 在真实 Chrome 上传的整条流程；10. `SIGKILL` 后工作目录残留清理。
 
 一票否决：把假适配器的 `verify` 说成云端核对已验证；`artifacts`/`verify` 写入、删除或上传任何内容；为拿锁而终止其他进程。
+
+## Gate 9 — 核心优先 / 自动上传可选（2026-12-09，分支 `fix/login-system-browser`，PR #2）
+
+范围：默认安装不含 notebooklm-py / Playwright；不登录 Google 也能完整使用转换、合并、产物管理。**自动上传保留但不再是核心验收目标。** 证据见 TEST_REPORT.md 同日条目。
+
+1. 在**真正没有**上传组件的环境里（`uv sync` 不带 `--extra upload`；或子进程里把 `notebooklm` / `playwright` 置为不可导入）：`convert`、`prepare`、`run --no-upload`、`artifacts`、`clean`、`jobs`、`status`、`doctor`、`setup` 全部可用，且不联网到 Google、不要求登录。
+2. `import` / `run --upload` 先完成转换，再以 **32** 退出，JSON 含 `upload_dir`、6 个 `upload_files`（样例）、`install_hint`、`retryable=false`；`auth login/check`、`verify`、`retry` 同为 32；未知任务的 `verify` 仍是 30。
+3. `setup --json` 在 stdin 关闭、没有 `--work-dir` 时不提问、不中止；交互式 `setup` 在没有上传组件时不问登录。
+4. 依赖声明：默认依赖不含 notebooklm-py；`upload` extra 固定 `==0.8.6`；模块顶层没有 SDK 导入（AST 测试）；许可证清单把它们标为可选并随 extra 校验。
+5. 一键安装脚本：默认只装核心并提示如何补装；`--with-upload` / `-WithUpload` 才装 `bili2nb[upload]`。
+6. CI：`core-only` 作业在 Ubuntu 3.11 与 Windows 3.12 上 `uv sync`（不带 extra），先断言三个上传相关模块不可导入，再跑核心测试与 `ci_smoke.py --core-only`；完整测试、Chromium 启动、`negative-control` 使用 `--extra upload`；`tool install` 与 README 安装块同时覆盖核心与 `[upload]` 两种。
+
+同一轮修复的缺陷（PR #2 合并前）：单 P 任务只传了音频就被 `verify` 判成功（现在要求「音频 + PDF」，缺 PDF → 22）；`artifacts` 累计产物与所选分 P 不一致（新增 `--part`，URL 的 `?p=` 同样生效）；`clean --yes` 与转换并发时可能删掉正在使用的目录（改为逐视频取锁并在持锁后复查）；`av` / `BV` 两种写法使用不同的锁（统一规范到 BV）；`setup --json` 在缺参数时仍可能交互；AGENT_GUIDE 的 `run` 自动上传示例缺 `--upload`。
+
+BLOCKED / 未验证：① 真实 NotebookLM 上的创建/上传/`verify`（本轮未登录 Google、未做任何云端写入）；② `install.ps1` 与 PowerShell 测试在本机无 `pwsh`，只由 CI 的 Windows 作业覆盖，本机**未执行**；③ Windows 文件锁与 Ctrl-Break 只在 CI 的 Windows 作业上间接覆盖，没有真实 Windows 机器上的人工验证；④ 真实 Linux VPS。
+
+一票否决：把 mock / 假适配器的结果说成真实 NotebookLM 验收；为了让 CI 变绿而跳过或放宽失败的测试；默认安装重新引入 notebooklm-py / Playwright。
