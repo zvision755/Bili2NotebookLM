@@ -136,3 +136,15 @@
 - 实现：`ProfileSwap`——登录前把 `browser_profile` 改名为 `browser_profile.bili2nb-old`（不删），成功校验后删除；失败/关窗/Ctrl-C 恢复旧目录并沿用 `StorageGuard` 恢复 `storage_state.json`；崩溃遗留的 `.bili2nb-old`：当前 profile 不存在或磁盘上无完整登录则恢复，否则删除。只动这两个名字，必须是真实目录（非符号链接）且解析后直接位于 profile 目录内；用户手改的 `browser_profile.old` 等绝不触碰。**删除**了无效的补全与再捕获逻辑（保留 PSIDTS 校验与 `StorageGuard`）。
 - 测试：`test_login.py` 41 项（新 profile 成功后删旧、失败/关窗/Ctrl-C 恢复、崩溃遗留三种情形、不碰非我们命名的目录、符号链接与路径逃逸拒绝、输出无 cookie 值），全套离线。
 - 未真实验证：按此代码路径的完整登录（真机验证的是手动改名后的登录）；Windows/Linux。
+
+## Agent-Ready 收尾（2026-12-09，本地分支 `fix/login-system-browser`，基线 `6ac8e6a`，未推送）
+- 审查结论：转换、幂等、断点续传、错误码、`--json` 已具备；缺口是 ① 同一视频没有跨进程互斥（两个调度同时跑会互相写缓存/任务库）；② SIGTERM/SIGHUP 不走中断路径（`systemd stop`、SSH 断线直接死）；③ 失败 JSON 没有 `exit_code`/`retryable`，Agent 要自己查表；④ 上传慢/失败后没有"只读列出完整路径"的接口，Agent 要猜缓存目录；⑤ 没有只读的云端核对；⑥ 中断分支没带手动上传文件清单。
+- 新增（只做必要的，不碰既有流程）：
+  - `locking.py`：每个视频一把 OS 文件锁（flock / msvcrt），`--wait SECONDS` 排队；`convert`/`prepare`/`run`/`import`/`retry` 取锁，退出码 29 `BUSY`（可重试），JSON 含持有者 `pid/command`。`retry` 按任务的视频取锁。
+  - `cli.py`：SIGTERM/SIGHUP/SIGBREAK 映射为 `KeyboardInterrupt`（命令结束后恢复处理器），复用既有 INTERRUPTED(130)；失败 JSON 增加 `exit_code`、`retryable`（`errors.RETRYABLE_BY_AGENT`）；新命令 `artifacts`（离线只读，退出码 31 `NO_ARTIFACTS`）与 `verify`（只读一次来源列表，22/23/21/30）。
+  - `importer.py`：中断/失败附加 `upload_files`（逐 P 文件的绝对路径）。
+  - 文档：`docs/AGENT_GUIDE.md`；README 中英的退出码表与"给 Agent 使用"。
+- 取舍（未做）：不加 `--notebook` 形式的核对（无任务记录时无法判断期望来源，易误报）；不内置浏览器自动化；不做 MCP/GUI/Web；不做 VPS 部署；不处理 `SIGKILL` 后工作目录残留（锁自动释放，半成品下次运行按既有逻辑重做）。
+- 测试：新增 `tests/unit/test_agent_ready.py`（32 项）；改 `test_audio_pipeline` 里一处失败 JSON 的期望（新增两个字段）；`conftest` 增加隔离锁目录的 autouse 夹具。
+- 真实 CLI 进程验证（macOS）：空目录 `artifacts` → 31；另一进程持锁时 `convert` → 29，`--wait 1` 超时 → 29。
+- 未验证：真实 NotebookLM 上的 `verify`、Windows 锁、真实 Linux VPS、`SIGKILL` 残留、Browser Skill 上传整条流程。

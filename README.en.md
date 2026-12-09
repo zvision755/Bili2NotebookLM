@@ -287,6 +287,16 @@ BILI2NB_LANG=en bili2nb doctor        # force English for one command (Windows P
 
 The `--json` output keys and the error / status codes are identical in both languages; video titles are never translated. The installers follow the same rule for their work-directory question (the rest of the installer output is English). Not translated yet: the documents under `docs/` (Chinese only).
 
+## For agents (non-interactive, resumable, headless)
+
+Full conventions: [docs/AGENT_GUIDE.md](docs/AGENT_GUIDE.md) (Chinese). In short:
+
+- Add `--json` to any command: one JSON line on stdout. Failures always have the shape `{"status":"failed","error_code","exit_code","retryable","message",…}`; an agent retries as-is when `retryable` is true.
+- **Concurrency safety**: only one writing command (`convert`/`prepare`/`run`/`import`/`retry`) per video at a time. If another process holds the video, exit code **29** (`BUSY`, retryable); `--wait SECONDS` queues for it. The lock is an OS file lock, released automatically if the process dies.
+- **Interrupt recovery**: SIGTERM / SIGHUP behave like Ctrl-C: the checkpoint is saved and the exit code is 130; `bili2nb retry <job_id>` resumes.
+- **Converted, but upload is slow or failed**: `bili2nb artifacts <URL|BV> --output DIR --json` (offline, read-only, no login) returns absolute paths of every converted part's audio/PDF plus the `<BV>-upload/` and `merged/` file lists, so an agent can upload them through the NotebookLM web page in a real browser, without converting again. No artifacts yet: exit code **31**.
+- **Verify the cloud**: `bili2nb verify <job_id> --json` reads the source list only and compares it with the job record (0 all READY / 22 missing or errored / 23 still processing).
+
 ## Dependencies
 
 | Category | Dependency | Notes |
@@ -374,6 +384,7 @@ bili2notebooklm retry <job_id>       # or simply import again
 | 20 | Sign-in needed again | 26 | SDK version / interface incompatible (stopped safely before any cloud write, see the [SDK private-API list](docs/SDK_PRIVATE_API.md), Chinese) |
 | 27 | Source count / size over the account limit (does not fit even with merged parts; **no notebook was created**) | 30 | Job not found |
 | 28 | The video's parts do not match the existing job record (re-import with `--force-new`) | 130 | Interrupted by the user |
+| 29 | Another bili2nb process is already working on the same video (retryable; add `--wait SECONDS` to queue) | 31 | No artifacts for this video yet (run convert first; returned by `artifacts`) |
 | 1 | Internal error | | |
 
 ## Credentials and privacy

@@ -22,3 +22,9 @@ def _no_real_convert_phase(monkeypatch, request):
 
     monkeypatch.setattr(cli, "_convert_phase", lambda *a, **k: {
         "status": "ok", "parts": [{}], "part_count": 1, "upload_dir": None, "upload_files": []})
+
+
+@pytest.fixture(autouse=True)
+def _isolated_lock_dir(monkeypatch, tmp_path_factory):
+    """Per-video locks never touch the developer's real work directory."""
+    monkeypatch.setenv("BILI2NB_LOCK_DIR", str(tmp_path_factory.mktemp("locks")))

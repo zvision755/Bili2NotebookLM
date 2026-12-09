@@ -274,6 +274,16 @@ bili2notebooklm prepare BV1VV4y1V7Pz [--part 1-20] [--source-limit 50] [--max-fi
 
 > Windows 说明：默认目录、ffmpeg 提示和登录流程已按 Windows 适配，但本项目目前只在 macOS 上做过真实验证；Windows 上若遇到问题请反馈。
 
+## 给 Agent 使用（非交互、可恢复、无头）
+
+完整约定见 [docs/AGENT_GUIDE.md](docs/AGENT_GUIDE.md)。要点：
+
+- 所有命令加 `--json`：stdout 一行 JSON。失败固定为 `{"status":"failed","error_code","exit_code","retryable","message",…}`，Agent 按 `retryable` 决定是否原样重试。
+- **并发安全**：同一视频同一时间只允许一个写命令（`convert`/`prepare`/`run`/`import`/`retry`）；另一个进程占用时退出码 **29**（`BUSY`，可重试），`--wait 秒数` 可排队等待。锁由操作系统管理，进程被杀后自动释放。
+- **中断恢复**：SIGTERM / SIGHUP 等同 Ctrl-C，保存断点并以 130 退出，`bili2nb retry <job_id>` 续传。
+- **转换完成但上传慢/失败**：`bili2nb artifacts <URL|BV> --output DIR --json`（离线、只读、无需登录）返回所有已转换分 P 的音频/PDF 绝对路径、`<BV>-upload/` 和 `merged/` 文件清单；Agent 可直接用 Browser Skill 在真实 Chrome 的 NotebookLM 网页上传，无需重新转换。没有产物时退出码 **31**。
+- **核对云端**：`bili2nb verify <job_id> --json` 只读取来源列表，比对任务记录（0 全部 READY / 22 缺失或出错 / 23 仍在处理）。
+
 ## Language / 语言
 
 所有提示（进度、报错与修复建议、`doctor`、交互提问、`--help`）都有**简体中文**和**英文**两套，自动选择：
@@ -374,6 +384,7 @@ bili2notebooklm retry <job_id>       # 或直接重新 import
 | 20 | 需要重新登录 | 26 | SDK 版本/接口不兼容（已在任何云端写入前安全停止，见 [SDK 私有接口清单](docs/SDK_PRIVATE_API.md)） |
 | 27 | 来源数量/大小超出账号上限（即使合并分 P 也装不下；**未创建任何笔记本**） | 30 | 找不到任务 |
 | 28 | 该视频的分 P 与已有任务记录不一致（用 `--force-new` 重新导入） | 130 | 被用户中断 |
+| 29 | 同一视频正在被另一个 bili2nb 进程处理（可重试；加 `--wait 秒数` 排队等待） | 31 | 该视频还没有可用产物（先运行 convert；`artifacts` 子命令返回） |
 | 1 | 内部错误 | | |
 
 ## 凭证与隐私

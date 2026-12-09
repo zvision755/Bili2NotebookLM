@@ -258,7 +258,8 @@ def test_cli_convert_error_codes_and_json_errors(env):
     r = runner.invoke(app, ["convert", "https://evil.com/x", "--json"])
     assert r.exit_code == 10
     obj = json.loads(r.stdout)
-    assert obj == {"status": "failed", "error_code": "INVALID_URL", "message": obj["message"]}
+    assert obj == {"status": "failed", "error_code": "INVALID_URL", "exit_code": 10, "retryable": False,
+                   "message": obj["message"]}
 
 
 def test_cli_audio_only_flag(env):

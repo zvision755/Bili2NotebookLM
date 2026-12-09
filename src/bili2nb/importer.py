@@ -219,10 +219,14 @@ class Importer(MultiPartMixin):
         except KeyboardInterrupt:
             job = self.store.update(job.job_id, status=INTERRUPTED)
             self._jlog("=== run interrupted (Ctrl+C)")
+            cur = self.store.get(job.job_id)
+            extra = self._extra(cur)  # type: ignore[arg-type]
+            extra["retry_hint"] = f"bili2nb retry {job.job_id}"
+            self._add_manual_upload_hint(extra, cur)  # type: ignore[arg-type]
             raise Bili2nbError(
                 "INTERRUPTED", tr(f"已中断。进度已保存，可继续: bili2nb retry {job.job_id}",
                                   f"Interrupted. Progress is saved; resume with: bili2nb retry {job.job_id}"),
-                extra=self._extra(self.store.get(job.job_id)),  # type: ignore[arg-type]
+                extra=extra,
             ) from None
         except Bili2nbError as e:
             cur = self.store.update(job.job_id, status=FAILED, error_code=e.code,
@@ -281,6 +285,7 @@ class Importer(MultiPartMixin):
         up = uf.find_for_job(job.output_dir, job.video_id)
         if up is not None:
             extra["upload_dir"] = str(up)
+            extra["upload_files"] = uf.root_entries(up)  # name/path/bytes/kind/parts: ready for a manual upload
             extra["manual_upload_hint"] = tr(
                 f"也可以手动上传：把文件夹 {up} 里的文件拖进 NotebookLM（或其它知识库）。",
                 f"You can also upload by hand: drag the files in the folder {up} into NotebookLM (or any other knowledge base).")

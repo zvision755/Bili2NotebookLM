@@ -791,3 +791,17 @@ SceneDetect 失败 → 回退定时取帧并写 warning（单元测试覆盖）�
 3. **列表滞后超过核对窗口**：服务端迟到才出现的登记来源，若在下一次尝试的新鲜读取之后才出现、而新登记已发出，就可能出现两份（其中卡住的那份会在之后被删，可用的那份不会被删，只会在日志里提示）。
 4. 同名可用副本一旦已存在（例如竞争造成），工具只提示、**绝不删除** READY/PROCESSING 的来源，需用户手动处理。
 5. 没有"拿已有来源号续传"的公开 SDK 接口，所以丢响应只能认领 / 清理后重登记。
+
+## Agent-Ready 收尾（2026-12-09，macOS，离线 + 本机真实 CLI 进程；**不是真实 NotebookLM 验收**）
+
+**结果：PASS（离线范围内），另有 2 项既有失败如实记录。**
+
+- `uv run pytest`：**1125 通过、12 跳过、2 失败**；`uv run ruff check src tests`：`All checks passed!`。
+- 2 项失败**在改动前的基线上同样失败**（已用 `git stash` 对照）：
+  1. `test_installers.py::test_shellcheck_clean`：本机 shellcheck 对 `install.sh` 报告问题，与本次改动无关，未处理。
+  2. `test_public_docs.py::test_no_personal_absolute_paths`：命中被 `.git/info/exclude` 排除的本地目录 `local-workspace/`（个人笔记，不入库、不会进 CI），非仓库内容。
+- 本次引入又修掉的回归：`test_audio_pipeline` 失败 JSON 期望（新增 `exit_code`/`retryable`）、`test_windows_safety`（`locking.py` 里 `os.open` 被文本 IO 检查误报，改为别名）、`test_public_docs`（README 退出码表补 29、31）。
+- 新增 `tests/unit/test_agent_ready.py`（32 项）：锁（互斥、`--wait`、超时、跨进程、持有者被 SIGKILL 后释放）、五个写命令的 BUSY JSON、`retry` 取锁、失败 JSON 字段、SIGTERM/SIGHUP 与恢复、`artifacts`（字段、只读、不完整分 P、`merged/`、31）、中断附加文件清单、`verify`（ok / 缺失 / ERROR / 处理中 / 多 P / 无笔记本 / 未知任务）。
+- 真实 CLI 进程（`BILI2NB_HOME`、`BILI2NB_LOCK_DIR` 指向临时目录）：`artifacts BV… --json` 空目录 → 退出码 31；另一 Python 进程持有该视频锁时 `convert --json` → 退出码 29，`--wait 1` 超时 → 29，JSON 含 `lock_holder`。
+
+**未验证（BLOCKED / 未做）**：真实 NotebookLM 上的 `verify`；Windows 文件锁与 Ctrl-Break；真实 Linux VPS；`SIGKILL` 后工作目录残留；Browser Skill 上传整条流程；本轮未做真实 Bilibili 下载或 Google 操作。

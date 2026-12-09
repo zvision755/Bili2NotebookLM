@@ -2,16 +2,18 @@ from __future__ import annotations
 
 import json
 import os
+import signal
 import sys
 from enum import Enum
 from pathlib import Path
 
+import click
 import typer
 from typer.core import TyperGroup
 
 from bili2nb import config
 from bili2nb.bilibili.parser import normalize_input
-from bili2nb.errors import Bili2nbError
+from bili2nb.errors import RETRYABLE_BY_AGENT, Bili2nbError
 from bili2nb.i18n import ZH, get_lang, t
 
 
@@ -36,6 +38,36 @@ def ensure_utf8_streams() -> None:
 _GROUP_FLAGS = {"--help", "--install-completion", "--show-completion", "--version", "-V"}
 
 
+_TERMINATION_SIGNALS = [n for n in ("SIGTERM", "SIGHUP", "SIGBREAK") if hasattr(signal, n)]
+
+
+def _install_termination_handlers():
+    """SIGTERM (an Agent's timeout / `kill`), SIGHUP (a dropped SSH session) and Windows' Ctrl-Break behave like
+    Ctrl-C: they raise KeyboardInterrupt, so the commands take their normal INTERRUPTED path (temp files removed,
+    job checkpoint saved, exit code 130, `retry` works) instead of dying with a half-written state.
+    Returns a function that restores the previous handlers. Does nothing outside the main thread."""
+    previous: dict = {}
+
+    def raise_interrupt(signum, frame):
+        raise KeyboardInterrupt
+
+    for name in _TERMINATION_SIGNALS:
+        try:
+            sig = getattr(signal, name)
+            previous[sig] = signal.signal(sig, raise_interrupt)
+        except (ValueError, OSError):  # not the main thread / not settable here
+            continue
+
+    def restore() -> None:
+        for sig, handler in previous.items():
+            try:
+                signal.signal(sig, handler)
+            except (ValueError, OSError):
+                pass
+
+    return restore
+
+
 class _DefaultImportGroup(TyperGroup):
     """yt-dlp style: `bili2notebooklm <URL|BV号> [options]` == `bili2notebooklm run ...`.
 
@@ -46,7 +78,11 @@ class _DefaultImportGroup(TyperGroup):
 
     def main(self, *args, **kwargs):
         ensure_utf8_streams()
-        return super().main(*args, **kwargs)
+        restore = _install_termination_handlers()
+        try:
+            return super().main(*args, **kwargs)
+        finally:
+            restore()
 
     def parse_args(self, ctx, args):
         if args and args[0] not in self.commands and args[0] not in _GROUP_FLAGS:
@@ -136,7 +172,8 @@ def _root(
 
 def _fail(err: Bili2nbError, as_json: bool) -> typer.Exit:
     if as_json:
-        out = {"status": "failed", "error_code": err.code, "message": err.message}
+        out = {"status": "failed", "error_code": err.code, "exit_code": err.exit_code,
+               "retryable": err.code in RETRYABLE_BY_AGENT, "message": err.message}
         out.update(err.extra)
         sys.stdout.write(json.dumps(out, ensure_ascii=False) + "\n")
     else:
@@ -158,6 +195,30 @@ def _require_tools_first(as_json: bool) -> None:
         audio.require_tools()
     except Bili2nbError as e:
         raise _fail(e, as_json) from None
+
+
+_WAIT_HELP = t("另一个 bili2nb 进程正在处理同一个视频时，最多等待多少秒（默认 0 = 立即报 BUSY，退出码 29）。",
+               "How many seconds to wait if another bili2nb process is working on the same video "
+               "(default 0 = fail at once with BUSY, exit code 29).")
+
+
+def _hold_video(url: str, wait: float, command: str, as_json: bool) -> None:
+    """Take the per-video lock for the rest of this command (released when the command ends, however it ends)."""
+    from bili2nb import locking
+
+    cm = locking.lock_for_url(url, wait=wait, command=command)
+    try:
+        cm.__enter__()
+    except Bili2nbError as e:
+        raise _fail(e, as_json) from None
+    except KeyboardInterrupt:
+        raise _fail(Bili2nbError("INTERRUPTED", t("已中断（还在等另一个进程）。", "Interrupted (still waiting for the other process).")),
+                    as_json) from None
+    ctx = click.get_current_context(silent=True)
+    if ctx is None:
+        cm.__exit__(None, None, None)
+    else:
+        ctx.call_on_close(lambda: cm.__exit__(None, None, None))
 
 
 def _make_store():
@@ -369,12 +430,14 @@ def convert(
         help=t("不生成可直接上传的文件夹 <BV号>-upload（默认会生成）。",
                "Do not build the ready-to-upload folder <BV>-upload (built by default).")),
     as_json: bool = typer.Option(False, "--json", help=_JSON_HELP),
+    wait: float = typer.Option(0.0, "--wait", min=0.0, metavar="SECONDS", help=_WAIT_HELP),
 ):
     from bili2nb import uploadfolder as uf
     from bili2nb.batch import convert_parts
     from bili2nb.config import default_output_root
 
     _require_tools_first(as_json)
+    _hold_video(url, wait, "convert", as_json)
     try:
         res = convert_parts(
             normalize_input(url), output_root=output, frames_mode=frames.value, part=part,
@@ -453,10 +516,12 @@ def prepare_cmd(
         help=t("尽量合并成最少的文件（受单文件大小上限限制）。",
                "Merge parts into as FEW files as the size limit allows.")),
     as_json: bool = typer.Option(False, "--json", help=_JSON_HELP),
+    wait: float = typer.Option(0.0, "--wait", min=0.0, metavar="SECONDS", help=_WAIT_HELP),
 ):
     from bili2nb import prepare as prep
 
     _require_tools_first(as_json)
+    _hold_video(url, wait, "prepare", as_json)
     try:
         limit = prep.validate_source_limit(source_limit if source_limit is not None else prep.DEFAULT_SOURCE_LIMIT)
         max_bytes = prep.parse_max_file_mb(max_file_mb)
@@ -678,12 +743,14 @@ def run_cmd(
         help=t("仅自动上传时：把相邻分 P 合并成尽量少的来源（与 import 的同名参数相同）。",
                "Only for automatic upload: merge consecutive parts into the fewest sources (same as import's option).")),
     as_json: bool = typer.Option(False, "--json", help=_JSON_HELP),
+    wait: float = typer.Option(0.0, "--wait", min=0.0, metavar="SECONDS", help=_WAIT_HELP),
 ):
     from bili2nb import prepare as prep
     from bili2nb import uploadfolder as uf
 
     interactive = _is_tty() and not as_json
     _require_tools_first(as_json)
+    _hold_video(url, wait, "run", as_json)
     try:
         if merge is False and (source_limit is not None or max_file_mb is not None):
             raise Bili2nbError("INVALID_URL", t("--no-merge 不能和 --source-limit / --max-file-mb 同时使用。",
@@ -805,10 +872,12 @@ def import_(
                "the real limit; does not change the job key (an existing import of the same selection is reused)."),
     ),
     as_json: bool = typer.Option(False, "--json", help=_JSON_HELP),
+    wait: float = typer.Option(0.0, "--wait", min=0.0, metavar="SECONDS", help=_WAIT_HELP),
 ):
     from bili2nb import planner
 
     _require_tools_first(as_json)
+    _hold_video(url, wait, "import", as_json)
     try:
         planner.parse_source_limit(source_limit)  # a bad value fails before any download
     except Bili2nbError as e:
@@ -851,14 +920,108 @@ def status(job_id: str = typer.Argument(..., help=_JOB_ID_HELP),
 
 
 @app.command(
+    "artifacts",
+    short_help=t("只读：列出某个视频已转换好的文件（绝对路径），用于改用别的方式手动上传。",
+                 "Read-only: list the already converted files of a video (absolute paths) to upload them another way."),
+    help=t("只读、离线、不需要登录：列出某个视频已经转换完成的每个分 P 的音频和 PDF（绝对路径、大小）、"
+           "可直接上传的文件夹 <BV号>-upload 里的文件，以及 merged 子文件夹里的合并文件。"
+           "自动上传太慢或失败时，用它拿到全部文件路径，改用别的方式（例如浏览器）传到 NotebookLM，不需要重新转换。"
+           "转换时用了 --output 的话，这里也要用同一个 --output。没有找到已转换的分 P 时退出码 31（NO_ARTIFACTS）。",
+           "Read-only, offline, no login: list every part's converted audio and PDF (absolute paths, sizes), the files "
+           "in the ready-to-upload folder <BV>-upload and the merged files in its merged subfolder. When the "
+           "automatic upload is slow or failed, use this to get every file path and upload them to NotebookLM some "
+           "other way (for example a browser) without converting again. If you converted with --output, pass the "
+           "same --output here. Exit code 31 (NO_ARTIFACTS) when no converted part is found."),
+)
+def artifacts_cmd(
+    url: str = typer.Argument(..., help=_URL_HELP),
+    output: Path = typer.Option(None, "--output", help=_OUTPUT_ROOT_HELP),
+    as_json: bool = typer.Option(False, "--json", help=_JSON_HELP),
+):
+    from bili2nb import artifacts as art
+    from bili2nb.bilibili.parser import parse_url
+
+    try:
+        video_id = parse_url(normalize_input(url)).video_id
+        res = art.collect((output or config.default_output_root()), video_id)
+    except Bili2nbError as e:
+        raise _fail(e, as_json) from None
+    if as_json:
+        sys.stdout.write(json.dumps(res, ensure_ascii=False) + "\n")
+        return
+    typer.echo(f"{res['video_id']}  {res['video_title']}  ({len(res['parts'])} part(s) converted)")
+    for p in res["parts"]:
+        typer.echo(f"  P{p['part']:<3} {p['audio_path']}")
+        if p["pdf_path"]:
+            typer.echo(f"       {p['pdf_path']}")
+    if res["upload_dir"]:
+        typer.echo(t("上传文件夹：", "Upload folder: ") + res["upload_dir"])
+    if res["merged_dir"]:
+        typer.echo(t("合并文件夹：", "Merged folder: ") + res["merged_dir"])
+
+
+@app.command(
+    "verify",
+    short_help=t("只读：核对任务记录的来源是否真的都在云端笔记本里。",
+                 "Read-only: check that the sources a job recorded are really in the cloud notebook."),
+    help=t("只读：读取一次云端来源列表，核对任务记录的每个来源是否都在笔记本里、状态是否 READY。"
+           "不写入、不上传、不改名。全部正常退出码 0；缺失或损坏退出码 22（UPLOAD_FAILED），还在处理中退出码 23"
+           "（SOURCE_NOT_READY，稍后再核对）。云端比记录多出来的来源只列在 unrecorded 里，不算问题。需要登录。",
+           "Read-only: read the cloud source list once and check that every source the job recorded is in the "
+           "notebook and READY. Writes, uploads and renames nothing. Exit 0 when all is well; 22 (UPLOAD_FAILED) "
+           "when something is missing or damaged; 23 (SOURCE_NOT_READY) when sources are still processing (check "
+           "again later). Sources in the cloud that the job did not record are only listed under unrecorded. "
+           "Needs a sign-in."),
+)
+def verify_cmd(job_id: str = typer.Argument(..., help=_JOB_ID_HELP),
+               as_json: bool = typer.Option(False, "--json", help=_JSON_HELP)):
+    from bili2nb import verify as vf
+    from bili2nb.notebook.adapter import NotebookAdapter
+
+    job = _make_store().get(job_id)
+    if job is None:
+        raise _fail(Bili2nbError("JOB_NOT_FOUND", t(f"找不到任务 {job_id}。用 `bili2nb jobs` 查看。",
+                                                f"Job {job_id} not found. Run `bili2nb jobs` to list jobs.")), as_json)
+    try:
+        res = vf.verify_job(job, NotebookAdapter(), log=lambda m: typer.echo(m, err=True))
+    except Bili2nbError as e:
+        raise _fail(e, as_json) from None
+    code = None
+    if res["status"] != "ok":
+        code = "UPLOAD_FAILED" if (res["missing"] or res["error"] or not res["sources"]) else "SOURCE_NOT_READY"
+        res["error_code"] = code
+        res["exit_code"] = Bili2nbError(code, "").exit_code
+        res["retryable"] = code in RETRYABLE_BY_AGENT
+    if as_json:
+        sys.stdout.write(json.dumps(res, ensure_ascii=False) + "\n")
+    else:
+        typer.echo(f"{res['status'].upper()}  job {res['job_id']}  {res['ready_sources']}/{res['expected_sources']} "
+                   f"source(s) READY  {res['notebook_url']}")
+        for r in res["sources"]:
+            typer.echo(f"  {r['state']:<9} {r['title']}")
+        if res["unrecorded"]:
+            typer.echo(t(f"  云端另有 {len(res['unrecorded'])} 个任务没记录的来源（不算问题）。",
+                         f"  The notebook also has {len(res['unrecorded'])} source(s) this job did not record (not a problem)."))
+    if code:
+        raise typer.Exit(res["exit_code"])
+
+
+@app.command(
     "retry",
     short_help=t("从上一个检查点继续失败或中断的任务。", "Resume a failed/interrupted job from its last checkpoint."),
     help=t("从上一个检查点继续失败或中断的任务（不会重复创建笔记本或来源）。",
            "Resume a failed/interrupted job from its last checkpoint (no duplicate notebook/sources)."),
 )
 def retry(job_id: str = typer.Argument(..., help=_JOB_ID_HELP),
-          as_json: bool = typer.Option(False, "--json", help=_JSON_HELP)):
+          as_json: bool = typer.Option(False, "--json", help=_JSON_HELP),
+          wait: float = typer.Option(0.0, "--wait", min=0.0, metavar="SECONDS", help=_WAIT_HELP)):
     _require_tools_first(as_json)
+    try:
+        job = _make_store().get(job_id)
+    except Exception:  # noqa: BLE001 - an unreadable job store is reported by the retry itself
+        job = None
+    if job is not None and job.video_id:
+        _hold_video(job.video_id, wait, "retry", as_json)
     _emit(_guard(lambda: _make_importer().retry(job_id), as_json), as_json)
 
 

@@ -171,3 +171,18 @@ BLOCKED（不使用 CI；需要用户在真实机器上跑，清单见 [INSTALLE
 9. `curl | sh` 与 `irm | iex` 的 GitHub 一行形式（需要代码发布后的 raw 链接）。
 
 一票否决：把"依赖能解析"说成"安装成功"、脚本自动运行 `bili2nb setup` 或触碰 Google 凭证、在未确认时执行 sudo/系统包安装、遇到不支持平台硬装、`-InsecureSource` 默认开启或接受公网地址。
+
+## Gate 8 — Agent-Ready（2026-12-09，本地分支 `fix/login-system-browser`，未推送）
+
+设计与约定见 [AGENT_GUIDE.md](AGENT_GUIDE.md)，证据见 TEST_REPORT.md 同日条目。
+
+离线 / 本机已完成：
+1. **PASS**：同一视频的第二个写命令得到 29（`BUSY`，JSON 含 `lock_holder`），`--wait` 能排队并在超时后仍为 29；不同视频互不影响；持有者被 `SIGKILL` 后锁自动释放；`artifacts`/`status`/`verify` 不取锁。
+2. **PASS**：SIGTERM / SIGHUP 走既有 INTERRUPTED(130) 路径并恢复处理器。
+3. **PASS**：所有 `--json` 失败都含 `exit_code`、`retryable`；`artifacts` 离线只读，字段含绝对路径，无产物 → 31；中断/失败 JSON 含 `upload_files`。
+4. **PASS**：`verify` 只读一次来源列表（假适配器），READY → 0、缺失/ERROR → 22、处理中 → 23。
+5. **PASS**（本机真实 CLI 进程）：空目录 `artifacts` → 31；跨进程持锁时 `convert` → 29。
+
+BLOCKED / 未验证：6. `verify` 针对真实 NotebookLM；7. Windows 文件锁与 Ctrl-Break；8. 真实 Linux VPS；9. Browser Skill 在真实 Chrome 上传的整条流程；10. `SIGKILL` 后工作目录残留清理。
+
+一票否决：把假适配器的 `verify` 说成云端核对已验证；`artifacts`/`verify` 写入、删除或上传任何内容；为拿锁而终止其他进程。
