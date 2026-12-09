@@ -90,6 +90,15 @@ def test_core_only_smoke_passes_without_the_upload_components(smoke):
     assert smoke.main(["--cmd", f'"{sys.executable}" -c "{CORE_ONLY_CMD[2]}"', "--core-only"]) == 0
 
 
+def test_split_command_strips_the_quotes_windows_leaves_in_place(smoke):
+    code = "import sys; sys.modules['x'] = None; print(1)"
+    text = r'"C:\Program Files\Python312\python.exe" -c "' + code + '" --flag'
+    assert smoke.split_command(text, windows=True) == [r"C:\Program Files\Python312\python.exe", "-c", code, "--flag"]
+    assert smoke.split_command(r"C:\Python\python.exe -m bili2nb", windows=True) == [r"C:\Python\python.exe", "-m", "bili2nb"]
+    assert smoke.split_command('"/usr/bin/my python" -c "print(1)"', windows=False) == ["/usr/bin/my python", "-c", "print(1)"]
+    assert smoke.split_command("bili2nb", windows=True) == ["bili2nb"]
+
+
 def test_core_only_smoke_cannot_pass_when_the_upload_components_are_installed(smoke):
     """The check must be able to FAIL: a full environment answers `auth check` with AUTH_REQUIRED (20), not 32."""
     if not upload_support.available():

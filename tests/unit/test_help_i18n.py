@@ -43,7 +43,9 @@ for info in out:
     for cols in ("80", "70"):
         r = runner.invoke(cli.app, [*info["path"], "--help"], env={"COLUMNS": cols, "NO_COLOR": "1"})
         info["rendered"][cols] = [r.exit_code, r.output]
-sys.stdout.write(json.dumps(out, ensure_ascii=False))
+# ASCII-only on purpose: `-I` ignores PYTHONUTF8, so on Windows stdout would be cp1252 and could not carry
+# Chinese or the box-drawing characters of the rendered help. json.loads restores them exactly.
+sys.stdout.write(json.dumps(out))
 """
 
 

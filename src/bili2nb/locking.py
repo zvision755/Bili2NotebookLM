@@ -32,6 +32,12 @@ except ImportError:
 
 POLL_SECONDS = 0.5
 
+#: Windows byte-range locks are mandatory: a locked range cannot be read by another process. The diagnostics
+#: (`pid=... command=...`) live at the start of the file, so the lock sits far beyond them (`msvcrt.locking` may lock
+#: past the end of the file) and a BUSY process can still read who holds it. POSIX `flock` locks the whole file and
+#: is advisory, so it is unaffected.
+_WIN_LOCK_OFFSET = 1 << 20
+
 
 def lock_dir() -> Path:
     env = os.environ.get("BILI2NB_LOCK_DIR")  # tests / sandboxes
@@ -43,7 +49,7 @@ def _try_lock(fd: int) -> bool:
         if fcntl is not None:
             fcntl.flock(fd, fcntl.LOCK_EX | fcntl.LOCK_NB)
         else:
-            os.lseek(fd, 0, os.SEEK_SET)
+            os.lseek(fd, _WIN_LOCK_OFFSET, os.SEEK_SET)
             msvcrt.locking(fd, msvcrt.LK_NBLCK, 1)  # type: ignore[union-attr]
         return True
     except OSError:
@@ -55,7 +61,7 @@ def _unlock(fd: int) -> None:
         if fcntl is not None:
             fcntl.flock(fd, fcntl.LOCK_UN)
         else:
-            os.lseek(fd, 0, os.SEEK_SET)
+            os.lseek(fd, _WIN_LOCK_OFFSET, os.SEEK_SET)
             msvcrt.locking(fd, msvcrt.LK_UNLCK, 1)  # type: ignore[union-attr]
 
 

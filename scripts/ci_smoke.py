@@ -170,6 +170,18 @@ def run(cmd: list[str], expect_auth_exit: int = 20, core_only: bool = False) -> 
     return problems
 
 
+def split_command(text: str, *, windows: bool | None = None) -> list[str]:
+    """Split a `--cmd` string into argv like the platform's shell would. POSIX mode drops the quotes; Windows keeps
+    backslashes in paths (so `shlex`'s non-POSIX mode is used) but then also keeps the quotes, which would make a
+    quoted `"C:\\Program Files\\...\\python.exe"` an executable that does not exist: strip one pair of quotes."""
+    if windows is None:
+        windows = os.name == "nt"
+    if not windows:
+        return shlex.split(text)
+    return [p[1:-1] if len(p) >= 2 and p[0] == p[-1] and p[0] in "\"'" else p
+            for p in shlex.split(text, posix=False)]
+
+
 def main(argv: list[str] | None = None) -> int:
     ap = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
     ap.add_argument("--cmd", default="bili2nb", help='command to test, e.g. "bili2nb" or "python -m bili2nb"')
@@ -178,7 +190,7 @@ def main(argv: list[str] | None = None) -> int:
     ap.add_argument("--core-only", action="store_true",
                     help="the install has NO upload components (the default install): expect UPLOAD_COMPONENT_MISSING")
     args = ap.parse_args(argv)
-    problems = run(shlex.split(args.cmd, posix=os.name != "nt"), args.expect_auth_exit, args.core_only)
+    problems = run(split_command(args.cmd), args.expect_auth_exit, args.core_only)
     if problems:
         print("CI SMOKE FAILED:", file=sys.stderr)
         for p in problems:

@@ -833,3 +833,14 @@ SceneDetect 失败 → 回退定时取帧并写 warning（单元测试覆盖）�
 - **本机没有 pwsh**：`install.ps1` 的解析与逻辑测试在本机全部跳过，只能依赖 GitHub Actions 的 Linux/Windows 作业验证；`install.ps1` 的 `-WithUpload` 改动本机只做了 ASCII 检查与人工审阅。
 - 真实 Windows 上的文件锁、Ctrl-Break、`install.ps1` 实际安装；真实 Linux VPS；`SIGKILL` 后工作目录残留。
 - 真实 NotebookLM 上的上传、`verify`；Browser Skill 的整条上传流程。本轮**没有**做真实 Bilibili 下载，**没有**任何 Google / NotebookLM 操作；所有"上传"相关结论来自 SDK 模拟测试，**不能冒充真实验收**。
+
+### 推送后 CI 的第一次结果：3 个 Windows 作业失败，已修复（2026-12-09，提交 `26469bd` 之后）
+`26469bd` 推送后，GitHub Actions 在 Linux / macOS 上全部通过，**Windows 的 `test`（py3.11、py3.12）与 `core-only`（py3.12）失败**；两个 `test` 作业的失败集合完全相同（7 个失败 + 10 个错误），`core-only` 只有其中 1 个。逐项根因与修复：
+
+1. **锁持有者信息在 Windows 上读出来是空串**（3 个测试）：`msvcrt.locking` 是强制锁，锁在文件第 0 字节，持有者的 `pid=… command=…` 也写在这个区间，别的进程读不了。→ 把 Windows 的锁区间移到文件末尾之外（`_WIN_LOCK_OFFSET = 1 << 20`，`msvcrt.locking` 允许越过 EOF），诊断内容不再被锁住；POSIX 的 `flock` 不受影响。
+2. **测试原地覆盖 Windows 上带隐藏属性的清单文件 → PermissionError**（2 个测试）：产品代码写清单本来就是"临时文件 + `os.replace`"，只有测试自己用了 `write_text`。→ 测试改用同样的原子替换。
+3. **`scripts/ci_smoke.py` 在 Windows 上拆分带引号的 `--cmd`**（1 个测试，`core-only` 作业也是它）：非 POSIX 的 `shlex` 会保留引号，路径变成 `"C:\…\python.exe"`（带字面引号），[WinError 2]。→ 新增 `split_command`，Windows 下剥掉一对外层引号，并加了不依赖平台的单元测试。
+4. **`install.sh` 行尾**（1 个测试）：Windows runner 默认 `core.autocrlf=true`，检出后变成 CRLF。→ 新增 `.gitattributes`（`*.sh`、`*.command`、`install.ps1` 固定 LF）；索引里这些文件本来就是 LF，不产生内容改动。
+5. **`test_help_i18n` 的 fixture 在 Windows 上编码失败**（10 个错误）：子进程用 `-I`（会忽略 `PYTHONUTF8`）且输出 `ensure_ascii=False`，在 cp1252 下装不下中文和 rich 的方框字符。→ 输出改为纯 ASCII 的 JSON，读回后内容完全一致。
+
+本机复测：`uv run pytest` **1160 通过、12 跳过**（全部是本机无 pwsh；比上一次多的 1 个是新增的 `split_command` 测试）；核心专用环境 22 通过、3 跳过；`ruff`、`actionlint` 干净。**这 5 项修复在 Windows 上的实际效果本机无法复现，以推送后 GitHub Actions 的 Windows 作业为准。**

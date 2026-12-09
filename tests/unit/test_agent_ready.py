@@ -30,6 +30,15 @@ runner = CliRunner()
 posix_only = pytest.mark.skipif(sys.platform.startswith("win"), reason="POSIX signals")
 
 
+def rewrite_manifest(up, doc: dict) -> None:
+    """Replace the manifest the way the product does (temp file + `os.replace`): on Windows the manifest carries the
+    hidden attribute, and opening a hidden file for writing in place fails with PermissionError."""
+    target = up / uf.UPLOAD_MANIFEST
+    tmp = up / (uf.UPLOAD_MANIFEST + ".tmp")
+    tmp.write_text(json.dumps(doc), encoding="utf-8")
+    os.replace(tmp, target)
+
+
 @pytest.fixture
 def fake(tmp_path, monkeypatch):
     f = Fake(tmp_path, n=3)
@@ -244,7 +253,7 @@ def test_artifacts_lists_merged_files(fake):
     doc = json.loads((up / uf.UPLOAD_MANIFEST).read_text(encoding="utf-8"))
     doc["merged"] = {"dir": "merged", "files": ["P001-P003 系列.m4a"],
                      "entries": [{"name": "P001-P003 系列.m4a", "kind": "audio", "parts": [1, 2, 3]}]}
-    (up / uf.UPLOAD_MANIFEST).write_text(json.dumps(doc), encoding="utf-8")
+    rewrite_manifest(up, doc)
     a = json.loads(runner.invoke(cli.app, ["artifacts", BV, "--output", str(fake.out), "--json"]).stdout)
     assert a["merged_dir"] == str(up / "merged") and a["merged_files"][0]["bytes"] == 100
     assert a["merged_files"][0]["parts"] == [1, 2, 3]
@@ -296,7 +305,7 @@ def test_artifacts_merged_files_follow_the_selection(fake):
     doc = json.loads((up / uf.UPLOAD_MANIFEST).read_text(encoding="utf-8"))
     doc["merged"] = {"dir": "merged", "files": ["P001-P003 series.m4a"],
                      "entries": [{"name": "P001-P003 series.m4a", "kind": "audio", "parts": [1, 2, 3]}]}
-    (up / uf.UPLOAD_MANIFEST).write_text(json.dumps(doc), encoding="utf-8")
+    rewrite_manifest(up, doc)
 
     def merged(*spec):
         r = runner.invoke(cli.app, ["artifacts", BV, "--output", str(fake.out), *spec, "--json"])
