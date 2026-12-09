@@ -6,6 +6,9 @@ the explicit `bili2nb clean` command. It removes exactly what the job recorded:
   * each part's folder  (`parts[i]["dir"]`, or the single-part `output_dir`)  -- re-used ones too
   * the job's `<BV>/_merged/` folder (only if the job planned merged sources)
   * `<BV>/manifest.json` and `<BV>/` itself, ONLY when no other part folder is left inside
+  * the files of the flat `<BV>-upload/` folder that point at what was removed: all of them when `<BV>/` is
+    gone, else only those whose parts were all removed. Only files recorded in that folder's own manifest
+    are deleted (never an unknown file); hardlinks mean the other side is never damaged either way.
 
 Part folders the job did not use (e.g. made earlier by `bili2nb convert`) and unrelated files are
 never touched; the batch manifest is then rewritten to describe just the remaining parts.
@@ -21,6 +24,8 @@ import secrets
 import shutil
 from pathlib import Path
 
+from bili2nb import uploadfolder as uf
+from bili2nb.i18n import t
 from bili2nb.jobs.db import Job
 from bili2nb.layout import BATCH_MANIFEST, _raw_manifest
 from bili2nb.selection import canonical
@@ -113,6 +118,8 @@ def cleanup_job_files(job: Job, out_root: Path, *, protect: frozenset[Path] = fr
     freed = 0
     manifest_state = None
     batches: set[Path] = set()  # batch folders (<BV>) that lost something
+    gone_parts: dict[Path, set[int]] = {}  # batch folder -> part numbers whose folder was removed
+    upload_removed = 0
 
     def rm(path: Path, real: Path) -> bool:
         nonlocal freed
@@ -127,7 +134,8 @@ def cleanup_job_files(job: Job, out_root: Path, *, protect: frozenset[Path] = fr
             else:
                 real.unlink()
         except OSError as e:
-            warnings.append(f"本地清理失败（已忽略）：{real.name}（{type(e).__name__}）")
+            warnings.append(t(f"本地清理失败（已忽略）：{real.name}（{type(e).__name__}）",
+                              f"Local cleanup failed (ignored): {real.name} ({type(e).__name__})"))
             return False
         freed += size
         removed.append(real.relative_to(root).as_posix())
@@ -140,13 +148,19 @@ def cleanup_job_files(job: Job, out_root: Path, *, protect: frozenset[Path] = fr
             continue
         real = _inside(d, root)
         if real is None:
-            warnings.append(f"跳过输出根目录之外或符号链接的路径：{d.name}")
+            warnings.append(t(f"跳过输出根目录之外或符号链接的路径：{d.name}",
+                              f"Skipped a path outside the output root or a symlink: {d.name}"))
             continue
         if real in protect:
-            warnings.append(f"保留（仍被其它任务使用）：{d.name}")
+            warnings.append(t(f"保留（仍被其它任务使用）：{d.name}", f"Kept (still used by another job): {d.name}"))
             continue
+        pn = next((p.get("part") for p in job.parts if p.get("dir") and Path(p["dir"]) == d), None)
+        if not isinstance(pn, int):
+            pn = (_raw_manifest(real) or {}).get("part")
         if rm(d, real) and real.parent != root:
             batches.add(real.parent)
+            if isinstance(pn, int):
+                gone_parts.setdefault(real.parent, set()).add(pn)
 
     # 2. merged files folder (only when this job planned merged sources)
     batch_dir = Path(job.output_dir).expanduser() if job.parts and job.output_dir else None
@@ -155,9 +169,10 @@ def cleanup_job_files(job: Job, out_root: Path, *, protect: frozenset[Path] = fr
         if merged.exists() or merged.is_symlink():
             real = _inside(merged, root)
             if real is None:
-                warnings.append(f"跳过输出根目录之外或符号链接的路径：{MERGED_DIR}")
+                warnings.append(t(f"跳过输出根目录之外或符号链接的路径：{MERGED_DIR}",
+                                  f"Skipped a path outside the output root or a symlink: {MERGED_DIR}"))
             elif real in protect:
-                warnings.append(f"保留（仍被其它任务使用）：{MERGED_DIR}")
+                warnings.append(t(f"保留（仍被其它任务使用）：{MERGED_DIR}", f"Kept (still used by another job): {MERGED_DIR}"))
             elif rm(merged, real) and real.parent != root:
                 batches.add(real.parent)
     if batch_dir is not None:
@@ -182,7 +197,8 @@ def cleanup_job_files(job: Job, out_root: Path, *, protect: frozenset[Path] = fr
                     manifest_state = "updated"
                 else:
                     manifest_state = "kept"
-                    warnings.append(f"{batch.name} 里还有其它分 P，批次清单无法准确更新，已原样保留。")
+                    warnings.append(t(f"{batch.name} 里还有其它分 P，批次清单无法准确更新，已原样保留。",
+                                      f"{batch.name} still holds other parts; the batch manifest cannot be updated exactly, so it was left as is."))
             continue
         try:
             for stray in [batch / BATCH_MANIFEST, *batch.glob(f".{BATCH_MANIFEST}.*.tmp")]:
@@ -195,9 +211,21 @@ def cleanup_job_files(job: Job, out_root: Path, *, protect: frozenset[Path] = fr
             removed.append(batch.name)
         except OSError:
             if any(batch.iterdir()):
-                warnings.append(f"{batch.name} 里还有无关文件，文件夹已保留。")
+                warnings.append(t(f"{batch.name} 里还有无关文件，文件夹已保留。", f"{batch.name} contains unrelated files; the folder was kept."))
+    # 4. the flat upload folder next to a batch folder: never leave it pointing at stale content
+    for batch in sorted(batches):
+        if dry_run or batch.parent != root:
+            continue
+        up = root / f"{batch.name}-upload"
+        if batch.exists():
+            if not gone_parts.get(batch):
+                continue
+            upload_removed += uf.remove_entries(up, root, parts=gone_parts[batch])
+        else:
+            upload_removed += uf.remove_entries(up, root, parts=None)
     return {"status": "done" if removed else "skipped", "freed_bytes": freed, "removed": removed,
-            "kept_other_parts": kept_other, "manifest": manifest_state, "warnings": warnings}
+            "kept_other_parts": kept_other, "manifest": manifest_state, "warnings": warnings,
+            "upload_files_removed": upload_removed}
 
 
 # ------------------------------------------------------------------ `bili2nb clean`
@@ -247,9 +275,10 @@ def plan_clean(jobs: list[Job], out_root: Path, *, job_id: str | None = None) ->
         entry = {"job_id": j.job_id, "video": j.video_title, "video_key": j.video_key, "status": j.status,
                  "size_bytes": 0, "removed": [], "skipped": None}
         if j.status == "running":
-            entry["skipped"] = "任务正在运行，不会清理。"
+            entry["skipped"] = t("任务正在运行，不会清理。", "The job is running; not cleaned.")
         elif _user_kept(j):
-            entry["skipped"] = "这是 --keep-files / --output 指定保留的位置，不会清理。"
+            entry["skipped"] = t("这是 --keep-files / --output 指定保留的位置，不会清理。",
+                                 "This location was kept via --keep-files / --output; not cleaned.")
         else:
             res = cleanup_job_files(j, out_root, dry_run=True,
                                     protect=protected_dirs(jobs, {j.job_id}, out_root))

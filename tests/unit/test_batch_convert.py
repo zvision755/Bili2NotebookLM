@@ -105,7 +105,7 @@ def test_failure_in_p2_keeps_p1_and_marks_the_rest(fake):
 def test_rate_limit_is_retried_with_bounded_backoff(fake):
     fake.fail[1] = [Bili2nbError("RATE_LIMITED", "412")] * 2
     fake.run()
-    assert fake.calls == [1, 1, 1, 2, 3] and fake.sleeps == [1.0, 3.0]
+    assert fake.calls == [1, 1, 1, 2, 3] and fake.sleeps == [1.0, 2.0]
 
 
 def test_identical_audio_across_parts_is_rejected(fake):

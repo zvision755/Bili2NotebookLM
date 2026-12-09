@@ -58,7 +58,7 @@ def _closure(root: str = "bili2nb") -> dict[str, metadata.Distribution]:
             req = Requirement(raw)
             if req.marker is not None:
                 wanted_extra = any(f'"{e}"' in str(req.marker) or f"'{e}'" in str(req.marker)
-                                   for e in ("browser", "impersonate"))
+                                   for e in ("upload", "browser", "impersonate"))
                 if "extra" in str(req.marker):
                     if not wanted_extra:
                         continue
@@ -102,7 +102,8 @@ def test_the_closure_walk_actually_finds_the_known_dependencies():
 def test_license_doc_lists_every_direct_dependency():
     pyproject = tomllib.loads((ROOT / "pyproject.toml").read_text(encoding="utf-8"))["project"]
     doc = (ROOT / "docs" / "DEPENDENCY_LICENSES.md").read_text(encoding="utf-8")
-    for raw in pyproject["dependencies"]:
+    optional = [raw for extra in pyproject.get("optional-dependencies", {}).values() for raw in extra]
+    for raw in [*pyproject["dependencies"], *optional]:
         name = Requirement(raw).name
         assert name in doc, f"docs/DEPENDENCY_LICENSES.md does not mention {name}"
     assert "MIT" in doc and "FFmpeg" in doc  # the bundled-FFmpeg note must stay documented

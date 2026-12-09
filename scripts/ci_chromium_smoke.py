@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""CI check: the default login browser (Playwright's bundled Chromium) can be installed through
+"""CI check: the OPTIONAL login browser `--browser chromium` (Playwright's bundled Chromium) can be installed through
 bili2nb's own code path and started. Opens only a local page: no Google, no internet browsing.
 
 Honest scope: CI runners already have Chrome/Edge, so this proves "the bundled Chromium installs and

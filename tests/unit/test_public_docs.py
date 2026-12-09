@@ -6,7 +6,8 @@ import re
 from pathlib import Path
 
 ROOT = Path(__file__).resolve().parents[2]
-SKIP_DIRS = {".git", ".venv", "tmp", "__pycache__", ".pytest_cache", ".ruff_cache", "node_modules"}
+# local-workspace/ is a git-excluded private scratch dir (.git/info/exclude), never part of the published repo
+SKIP_DIRS = {".git", ".venv", "tmp", "__pycache__", ".pytest_cache", ".ruff_cache", "node_modules", "local-workspace"}
 TEXT_SUFFIXES = {".md", ".py", ".toml", ".yml", ".yaml", ".txt", ".json", ".cfg"}
 
 
@@ -90,3 +91,13 @@ def test_release_notes_draft_is_honest_and_consistent():
     assert "草稿" in notes and "尚未发布" in notes  # never presented as already published
     for needle in ("已验证", "尚未验证", "Windows", "Linux", "非官方", "发布前检查清单", "MIT"):
         assert needle in notes, f"release notes must mention {needle}"
+
+
+def test_agent_guide_run_examples_that_upload_say_so():
+    """`run` only converts unless --upload is given (non-interactive): an example that claims to upload must say it."""
+    guide = (ROOT / "docs" / "AGENT_GUIDE.md").read_text(encoding="utf-8")
+    runs = [ln for ln in guide.splitlines() if re.search(r"\bbili2nb run\b", ln)]
+    assert runs
+    for ln in runs:
+        if re.search(r"自动上传|auto(matic)? upload", ln):
+            assert "--upload" in ln, f"AGENT_GUIDE example promises an upload without --upload: {ln.strip()}"

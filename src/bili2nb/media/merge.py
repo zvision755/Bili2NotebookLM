@@ -15,6 +15,7 @@ from reportlab.pdfgen import canvas
 
 from bili2nb.config import KEEP_AUDIO, MAX_UPLOAD_BYTES
 from bili2nb.errors import Bili2nbError
+from bili2nb.i18n import t
 from bili2nb.media import audio as am
 from bili2nb.media import pdf as pdf_mod
 
@@ -63,7 +64,7 @@ def _normalize(src: Path, dst: Path, target: tuple[str, str, int]) -> None:
         cmd += ["-ac", str(channels)]
     r = am._run([*cmd, str(dst)], 3600)
     if r.returncode != 0 or not dst.is_file():
-        raise Bili2nbError("MEDIA_ERROR", "ffmpeg 统一音频参数失败。", detail=r.stderr[-200:])
+        raise Bili2nbError("MEDIA_ERROR", t("ffmpeg 统一音频参数失败。", "ffmpeg failed to normalise the audio parameters."), detail=r.stderr[-200:])
 
 
 def merge_audio(files: list[Path], out: Path, *, max_bytes: int = MAX_UPLOAD_BYTES) -> AudioMerge:
@@ -75,7 +76,7 @@ def merge_audio(files: list[Path], out: Path, *, max_bytes: int = MAX_UPLOAD_BYT
     Verified: total duration, full decode, size limit."""
     am.require_tools()
     if not files:
-        raise Bili2nbError("INTERNAL", "merge_audio 需要至少一个文件。")
+        raise Bili2nbError("INTERNAL", t("merge_audio 需要至少一个文件。", "merge_audio needs at least one file."))
     original = [_duration(f) for f in files]
     expected = sum(original)
     sigs = [_signature(f) for f in files]
@@ -121,16 +122,18 @@ def merge_audio(files: list[Path], out: Path, *, max_bytes: int = MAX_UPLOAD_BYT
         offsets = [round(sum(durations[:i]), 2) for i in range(len(files))]
         r = am._run(cmd, 7200)
         if r.returncode != 0 or not tmp.is_file():
-            raise Bili2nbError("MEDIA_ERROR", "ffmpeg 合并音频失败。", detail=r.stderr[-200:])
+            raise Bili2nbError("MEDIA_ERROR", t("ffmpeg 合并音频失败。", "ffmpeg failed to merge the audio."), detail=r.stderr[-200:])
         got = _duration(tmp)
         tol = max(2.0, 0.002 * expected)
         if abs(got - expected) > tol:
             raise Bili2nbError(
-                "MEDIA_ERROR", f"合并音频时长 {got:.1f}s 与各 P 总和 {expected:.1f}s 不符（容差 {tol:.1f}s）。")
+                "MEDIA_ERROR", t(f"合并音频时长 {got:.1f}s 与各 P 总和 {expected:.1f}s 不符（容差 {tol:.1f}s）。",
+                                  f"Merged audio duration {got:.1f}s does not match the sum of the parts, {expected:.1f}s (tolerance {tol:.1f}s)."))
         size = tmp.stat().st_size
         if size > max_bytes:
             raise Bili2nbError(
-                "MEDIA_ERROR", f"合并后的音频 {size / 1e6:.0f} MB 超过上限 {max_bytes / 1e6:.0f} MB。")
+                "MEDIA_ERROR", t(f"合并后的音频 {size / 1e6:.0f} MB 超过上限 {max_bytes / 1e6:.0f} MB。",
+                                  f"The merged audio is {size / 1e6:.0f} MB, over the {max_bytes / 1e6:.0f} MB limit."))
         am.decode_check(tmp)
         os.replace(tmp, out)
         return AudioMerge(out, "copy" if copy else "transcode", got, size, offsets, normalized)
@@ -160,7 +163,7 @@ def _index_page(path: Path, title: str, labels: list[str], note_lines: list[str]
         y -= 30
     y -= 10
     c.setFont(font, 13)
-    for text in ["包含的分 P：", *labels, "", *note_lines]:
+    for text in [t("包含的分 P：", "Parts included:"), *labels, "", *note_lines]:
         for line in simpleSplit(text, font, 13, w - 2 * m - 20) or [""]:
             if y < m:
                 break
@@ -186,7 +189,7 @@ def merge_pdfs(pdfs: list[Path], labels: list[str], out: Path, *, title: str, no
     """One PDF: an index page, then every part's pages in part order. One top-level bookmark per
     part (its own bookmarks stay underneath); timestamp links are preserved."""
     if not pdfs or len(pdfs) != len(labels):
-        raise Bili2nbError("INTERNAL", "merge_pdfs 参数不一致。")
+        raise Bili2nbError("INTERNAL", t("merge_pdfs 参数不一致。", "merge_pdfs arguments are inconsistent."))
     out.parent.mkdir(parents=True, exist_ok=True)
     tmp = out.with_name(f"{out.stem}.tmp{out.suffix}")
     idx = out.with_name(f"{out.stem}.index.tmp{out.suffix}")
@@ -196,7 +199,7 @@ def merge_pdfs(pdfs: list[Path], labels: list[str], out: Path, *, title: str, no
         writer.add_metadata({"/Title": title})
         for page in PdfReader(str(idx)).pages:
             writer.add_page(page)
-        writer.add_outline_item("目录 / Index", 0)
+        writer.add_outline_item(t("目录 / Index", "Index"), 0)
         for src, label in zip(pdfs, labels, strict=True):
             reader = PdfReader(str(src))
             base = len(writer.pages)
@@ -209,7 +212,8 @@ def merge_pdfs(pdfs: list[Path], labels: list[str], out: Path, *, title: str, no
         size = tmp.stat().st_size
         if size > max_bytes:
             raise Bili2nbError(
-                "MEDIA_ERROR", f"合并后的 PDF {size / 1e6:.0f} MB 超过上限 {max_bytes / 1e6:.0f} MB。")
+                "MEDIA_ERROR", t(f"合并后的 PDF {size / 1e6:.0f} MB 超过上限 {max_bytes / 1e6:.0f} MB。",
+                                  f"The merged PDF is {size / 1e6:.0f} MB, over the {max_bytes / 1e6:.0f} MB limit."))
         pages = len(PdfReader(str(tmp)).pages)
         os.replace(tmp, out)
         return PdfMerge(out, pages, size)

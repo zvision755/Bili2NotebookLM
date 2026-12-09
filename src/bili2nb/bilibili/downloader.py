@@ -9,6 +9,8 @@ from pathlib import Path
 from bili2nb.bilibili.parser import VideoRef
 from bili2nb.config import VIDEO_MAX_HEIGHT
 from bili2nb.errors import Bili2nbError
+from bili2nb.i18n import t
+from bili2nb.media.tools import ffmpeg_location
 
 AUDIO_FORMAT = "ba[ext=m4a]/ba"
 VIDEO_FORMAT = (
@@ -46,6 +48,9 @@ def _opts(**extra):
         "noprogress": True,
         "logger": None,
     }
+    loc = ffmpeg_location()  # only set when ffmpeg is in bili2nb's private tools dir (not on PATH)
+    if loc:
+        o["ffmpeg_location"] = loc
     o.update(extra)
     return o
 
@@ -54,15 +59,16 @@ def classify_download_error(msg: str) -> Bili2nbError:
     """Map yt-dlp error text to a stable code (never includes cookies/headers)."""
     low = msg.lower()
     if "412" in low or "429" in low or "too many requests" in low:
-        return Bili2nbError("RATE_LIMITED", "B站限速/风控 (HTTP 412/429)，请稍后再试。")
+        return Bili2nbError("RATE_LIMITED", t("B站限速/风控 (HTTP 412/429)，请稍后再试。", "Bilibili is rate-limiting or blocking requests (HTTP 412/429). Try again later."))
     if any(k in low for k in ("403", "404", "unavailable", "not found", "login", "premium",
                               "private", "unsupported url", "region", "geo", "removed",
                               "no video formats", "keyerror", "extractor error")):
-        return Bili2nbError("VIDEO_UNAVAILABLE", "视频不可用或无权访问（需要登录/地区限制/已删除）。",
+        return Bili2nbError("VIDEO_UNAVAILABLE", t("视频不可用或无权访问（需要登录/地区限制/已删除）。",
+                                               "The video is unavailable or not accessible (login required, region-locked or deleted)."),
                             detail=msg[:200])
     if any(k in low for k in ("timed out", "connection", "network", "temporary failure", "dns")):
-        return Bili2nbError("NETWORK_ERROR", "下载时网络错误。", detail=msg[:200])
-    return Bili2nbError("MEDIA_ERROR", "yt-dlp 下载/解析失败。", detail=msg[:200])
+        return Bili2nbError("NETWORK_ERROR", t("下载时网络错误。", "Network error while downloading."), detail=msg[:200])
+    return Bili2nbError("MEDIA_ERROR", t("yt-dlp 下载/解析失败。", "yt-dlp failed to download or parse the video."), detail=msg[:200])
 
 
 def _ydl(opts):
@@ -130,11 +136,12 @@ def fetch_info(ref: VideoRef) -> VideoInfo:
     code, api_msg, pages = fetch_view(ref.video_id)
     if code not in (0, None) and code not in _RISK_CODES:
         raise Bili2nbError(
-            "VIDEO_UNAVAILABLE", f"视频不存在、已删除或不可见（B站返回 {code}: {api_msg}）。"
+            "VIDEO_UNAVAILABLE", t(f"视频不存在、已删除或不可见（B站返回 {code}: {api_msg}）。",
+                               f"The video does not exist, was deleted or is not visible (Bilibili returned {code}: {api_msg}).")
         )
     want = ref.part or 1
     if pages and want > len(pages):
-        raise Bili2nbError("VIDEO_UNAVAILABLE", f"该视频只有 {len(pages)} 个分 P，没有 P{want}。")
+        raise Bili2nbError("VIDEO_UNAVAILABLE", t(f"该视频只有 {len(pages)} 个分 P，没有 P{want}。", f"This video has only {len(pages)} part(s); there is no P{want}."))
     try:
         with _ydl(_opts()) as ydl:
             d = ydl.extract_info(ref.url, download=False)
@@ -143,11 +150,11 @@ def fetch_info(ref: VideoRef) -> VideoInfo:
     if d.get("_type") == "playlist":  # multi-P without explicit part: be explicit, take entry 1
         entries = [e for e in d.get("entries", []) if e]
         if not entries:
-            raise Bili2nbError("VIDEO_UNAVAILABLE", "视频没有可用分 P。")
+            raise Bili2nbError("VIDEO_UNAVAILABLE", t("视频没有可用分 P。", "The video has no usable parts."))
         d = entries[0]
     dur = d.get("duration")
     if not dur:
-        raise Bili2nbError("MEDIA_ERROR", "无法获取视频时长。")
+        raise Bili2nbError("MEDIA_ERROR", t("无法获取视频时长。", "Could not get the video duration."))
     vid = str(d.get("id", ref.video_id))
     bvid = vid.split("_p")[0]
     part = ref.part or 1
@@ -181,7 +188,7 @@ def _download(ref: VideoRef, fmt: str, dest_dir: Path, stem: str) -> Path:
         raise classify_download_error(str(exc)) from exc
     files = [p for p in dest_dir.glob(f"{stem}.*") if p.is_file()]
     if not files:
-        raise Bili2nbError("MEDIA_ERROR", "下载完成但未找到输出文件。")
+        raise Bili2nbError("MEDIA_ERROR", t("下载完成但未找到输出文件。", "Download finished but the output file was not found."))
     return files[0]
 
 
@@ -238,7 +245,8 @@ def plan_parts(ref: VideoRef, selection: Sequence[int] | None = None) -> list[Vi
     meta = fetch_video(ref.video_id)
     if meta.code not in (0, None) and meta.code not in _RISK_CODES:
         raise Bili2nbError(
-            "VIDEO_UNAVAILABLE", f"视频不存在、已删除或不可见（B站返回 {meta.code}: {meta.message}）。"
+            "VIDEO_UNAVAILABLE", t(f"视频不存在、已删除或不可见（B站返回 {meta.code}: {meta.message}）。",
+                               f"The video does not exist, was deleted or is not visible (Bilibili returned {meta.code}: {meta.message}).")
         )
     chosen = [ref.part] if ref.part else (sorted(set(selection)) if selection else None)
     pages = meta.pages
@@ -246,7 +254,7 @@ def plan_parts(ref: VideoRef, selection: Sequence[int] | None = None) -> list[Vi
         total = len(pages)
         beyond = [n for n in chosen or [] if n > total]
         if beyond:
-            raise Bili2nbError("VIDEO_UNAVAILABLE", f"该视频只有 {total} 个分 P，没有 P{beyond[0]}。")
+            raise Bili2nbError("VIDEO_UNAVAILABLE", t(f"该视频只有 {total} 个分 P，没有 P{beyond[0]}。", f"This video has only {total} part(s); there is no P{beyond[0]}."))
         wanted = chosen or list(range(1, total + 1))
         infos: list[VideoInfo] = []
         for n in wanted:
@@ -262,7 +270,8 @@ def plan_parts(ref: VideoRef, selection: Sequence[int] | None = None) -> list[Vi
         total = _enumerate_with_ytdlp(ref)
     except Bili2nbError as e:
         raise Bili2nbError(
-            e.code, f"{e.message} 无法确定该视频共有多少分 P，请用 --part 指定要处理的分 P（如 --part 3 或 --part 1-5）。",
+            e.code, t(f"{e.message} 无法确定该视频共有多少分 P，请用 --part 指定要处理的分 P（如 --part 3 或 --part 1-5）。",
+                      f"{e.message} Could not tell how many parts the video has; choose parts with --part (e.g. --part 3 or --part 1-5)."),
             detail=e.detail,
         ) from e
     return [fetch_info(VideoRef(ref.video_id, n)) for n in range(1, total + 1)]

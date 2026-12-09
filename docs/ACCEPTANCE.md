@@ -66,7 +66,7 @@
 
 硬性通过条件：
 1. 在已有授权且用户同意真实上传后，执行单条 bili2nb import URL，不需要人工拖文件、浏览器点击或 Whisper；自动完成 Gate 2 的转换。
-2. 在下载媒体前预检 NotebookLM 登录；新建笔记本标题与视频标题相关，保存真实 notebook_id；音频与 PDF 生成两条来源，每条 source_id 持久保存。
+2. 登录预检：2026-11-16 起（用户确认的变更）`import` 先本地转换、再预检 NotebookLM 登录并在任何云端写入前报 AUTH_REQUIRED；不带子命令的 `bili2nb URL` 默认只转换，选了自动上传才预检登录。（原要求"在下载媒体前预检"已被取代，因为转换本身不依赖登录。）新建笔记本标题与视频标题相关，保存真实 notebook_id；音频与 PDF 生成两条来源，每条 source_id 持久保存。
 3. 默认等待两条来源都 READY 才 exit 0；输出 notebook_url，手动打开能看到实际来源。如选择 audio-only，必须明确显示只有一个来源且原因/模式。
 4. 用户中途 Ctrl+C、上传任一来源失败、超时后可用 bili2nb status JOB_ID 和 bili2nb retry JOB_ID 恢复；未失败的来源不得重复上传，原 notebook_id 需复用。
 5. 相同视频/同分 P/同账号配置再运行 import，默认返回或继续原 Job，不自动新建重复 Notebook；只有 --force-new 可重建。
@@ -127,9 +127,9 @@
 范围与设计见 [V1.2_DESIGN.md](V1.2_DESIGN.md)。每条需在 TEST_REPORT.md 留下证据；**PASS / FAIL / BLOCKED 如实标注，Mock 测试不得冒充真实验收**。
 
 登录：
-1. 三个平台的 `setup` 与 `auth login` 默认行为一致（Playwright Chromium）；显式 `--browser chrome|msedge` 仍可用。（离线单元测试 + CI 三平台 Chromium 安装/启动任务）
-2. 没有 Chrome / Edge 的机器能完成登录。（**需要真实干净机器**；CI runner 自带浏览器，只能证明捆绑 Chromium 可安装、可启动。）
-3. 下载失败、启动失败、未完成登录各有明确错误与重试方法；未登录时 import 报 `AUTH_REQUIRED`；不读取/修改用户已有浏览器配置。
+1. 三个平台的 `setup` 与 `auth login` 默认使用自动检测到的系统浏览器（macOS/Linux：chrome → msedge；Windows：msedge → chrome），不下载内核；显式 `--browser chrome|msedge|chromium` 仍可用。（V1.2.6 起；离线单元测试）
+2. 没有 Chrome / Edge 的机器：交互时提示安装或明确同意后才下载 Chromium，非交互时报错并给出办法，绝不静默下载。（离线单元测试；**真实干净机器上的完整登录尚未验证**。）
+3. 下载失败、启动失败、未完成登录各有明确错误与重试方法；登录未完成/Cookie 不齐全（缺 `__Secure-1PSIDTS`）时不覆盖原有 `storage_state.json`；未登录时 import 报 `AUTH_REQUIRED`；不读取/修改用户已有浏览器配置。
 
 多 P（离线，Mock NotebookLM）：
 4. 单 P：1 笔记本 2 来源；3 P：1 笔记本 6 来源；指定 P2：1 笔记本 2 来源；`--audio-only`：3 个音频来源；部分 P 无画面：该 P 仅音频并有 warning。
@@ -152,3 +152,54 @@
 13. **导入后本地清理是精确的、以云端核对通过为前提的**：任务 COMPLETED 且本次已核对云端包含全部记录的来源，才清理；只清本任务用到的分 P 目录（含缓存复用的）与 `_merged/`；`<BV>/` 与批次清单仅在不再含其它分 P 时删除，同一 `<BV>/` 里未选中的分 P（`convert` 的产物）和无关文件原样保留；`--keep-files` / `--output`、失败 / 中断 / 云端核对失败 / 复用均不清理；符号链接与输出根之外的路径不会被删；清理失败只是 warning、不影响导入成功；`bili2nb clean` 默认 dry-run、`--yes` 才删，不碰 running、最新失败任务（除非点名 job id）与用户保留位置，`--json` stdout 纯净。真实导入后的清理效果留待下次真实导入时人工观察。
 
 一票否决：多 P 导入创建了多个笔记本、重复上传已成功的来源、把 Mock 当真实验收、泄漏 Cookie。
+
+## Gate 7 — 一键安装脚本（`install.sh` / `install.ps1`，本地分支 `feat/installers`，未推送）
+
+设计、支持矩阵与证据见 [INSTALLER.md](INSTALLER.md)。本关**不使用 CI**。**依赖解析核对 ≠ 真实安装验证**，后者只有真正跑过才能写 PASS。
+
+离线 / 本机已完成：
+1. **PASS**（`tests/unit/test_installers.py`）：整份计划需确认（无终端必须 `--yes`）、`--insecure-source` 默认关闭且只接受私有地址、失败时列出已改动项、架构识别、不支持平台提示与退出码（10）、各包管理器 `--dry-run` 计划、参数解析（2）、无 sudo（11）、无终端未给 `--yes`（3）、网络失败（12）、安装失败（13）、doctor 失败（14）、完整流程、幂等重跑、卸载；脚本含 `set -eu`、只走 https、永不登录（只会运行 `bili2nb setup --work-dir … --no-login`）、内置 overrides 与 `overrides.txt` 一致。
+2. **PASS**（依赖解析核对，uv 0.13.7，2026-11-12）：macOS arm64/x86_64、Linux x86_64/aarch64、Windows x64 × Python 3.11/3.12/3.13 全部可解析为预编译 wheel；**Windows arm64 不可解析**（`opencv-python-headless` 无 `win_arm64` wheel），脚本默认拒绝并说明。
+3. **PASS**（macOS arm64，隔离沙盒，真实安装）：首次安装 + `doctor` + 命令可用、幂等重跑、`--uninstall`；uv 缺失时下载官方安装器；默认 GitHub 归档来源可用；用户真实 `uv tool list` / `~/.local/bin` / shell 配置前后一致。
+4. 未能去掉 `overrides.txt`（实测同时装上两个 OpenCV 包），脚本内置同一行并由测试保证一致。
+
+BLOCKED（不使用 CI；需要用户在真实机器上跑，清单见 [INSTALLER_TEST_WINDOWS.md](INSTALLER_TEST_WINDOWS.md) / [INSTALLER_TEST_MACOS.md](INSTALLER_TEST_MACOS.md)；2026-11-21 前不推送 GitHub）：
+5. macOS arm64：用户在真实环境首次运行 `install.sh --source <本地检出>`（我只做过沙盒安装和 `--dry-run`）；macOS x86_64（Rosetta 不可用）未验证。
+6. **Windows x64**：`install.ps1` 从未被 PowerShell 执行过；用户用 `scripts/serve_installer_test.sh`（局域网 http + `-InsecureSource`，默认关闭、仅限私有地址）在真实 Windows 上测，13 个待验证项与风险点见 INSTALLER.md「需要用户在 Windows 上验证的项目」。
+7. Windows arm64：默认拒绝（退出码 10）与 `-AllowX64Emulation` 实验路径，均未验证。
+8. **Linux x86_64 / aarch64：脚本已写完（apt/dnf/pacman/zypper、字体、`--dry-run`），只做了 `--dry-run` 与离线单元测试，未真实验证**（用户日后在 VPS / Arch 虚拟机上测）；dnf/pacman/zypper 的包名与命令未在对应发行版上跑过。
+9. `curl | sh` 与 `irm | iex` 的 GitHub 一行形式（需要代码发布后的 raw 链接）。
+
+一票否决：把"依赖能解析"说成"安装成功"、脚本自动运行 `bili2nb setup` 或触碰 Google 凭证、在未确认时执行 sudo/系统包安装、遇到不支持平台硬装、`-InsecureSource` 默认开启或接受公网地址。
+
+## Gate 8 — Agent-Ready（2026-12-09，本地分支 `fix/login-system-browser`，未推送）
+
+设计与约定见 [AGENT_GUIDE.md](AGENT_GUIDE.md)，证据见 TEST_REPORT.md 同日条目。
+
+离线 / 本机已完成：
+1. **PASS**：同一视频的第二个写命令得到 29（`BUSY`，JSON 含 `lock_holder`），`--wait` 能排队并在超时后仍为 29；不同视频互不影响；持有者被 `SIGKILL` 后锁自动释放；`artifacts`/`status`/`verify` 不取锁。
+2. **PASS**：SIGTERM / SIGHUP 走既有 INTERRUPTED(130) 路径并恢复处理器。
+3. **PASS**：所有 `--json` 失败都含 `exit_code`、`retryable`；`artifacts` 离线只读，字段含绝对路径，无产物 → 31；中断/失败 JSON 含 `upload_files`。
+4. **PASS**：`verify` 只读一次来源列表（假适配器），READY → 0、缺失/ERROR → 22、处理中 → 23。
+5. **PASS**（本机真实 CLI 进程）：空目录 `artifacts` → 31；跨进程持锁时 `convert` → 29。
+
+BLOCKED / 未验证：6. `verify` 针对真实 NotebookLM；7. Windows 文件锁与 Ctrl-Break；8. 真实 Linux VPS；9. Browser Skill 在真实 Chrome 上传的整条流程；10. `SIGKILL` 后工作目录残留清理。
+
+一票否决：把假适配器的 `verify` 说成云端核对已验证；`artifacts`/`verify` 写入、删除或上传任何内容；为拿锁而终止其他进程。
+
+## Gate 9 — 核心优先 / 自动上传可选（2026-12-09，分支 `fix/login-system-browser`，PR #2）
+
+范围：默认安装不含 notebooklm-py / Playwright；不登录 Google 也能完整使用转换、合并、产物管理。**自动上传保留但不再是核心验收目标。** 证据见 TEST_REPORT.md 同日条目。
+
+1. 在**真正没有**上传组件的环境里（`uv sync` 不带 `--extra upload`；或子进程里把 `notebooklm` / `playwright` 置为不可导入）：`convert`、`prepare`、`run --no-upload`、`artifacts`、`clean`、`jobs`、`status`、`doctor`、`setup` 全部可用，且不联网到 Google、不要求登录。
+2. `import` / `run --upload` 先完成转换，再以 **32** 退出，JSON 含 `upload_dir`、6 个 `upload_files`（样例）、`install_hint`、`retryable=false`；`auth login/check`、`verify`、`retry` 同为 32；未知任务的 `verify` 仍是 30。
+3. `setup --json` 在 stdin 关闭、没有 `--work-dir` 时不提问、不中止；交互式 `setup` 在没有上传组件时不问登录。
+4. 依赖声明：默认依赖不含 notebooklm-py；`upload` extra 固定 `==0.8.6`；模块顶层没有 SDK 导入（AST 测试）；许可证清单把它们标为可选并随 extra 校验。
+5. 一键安装脚本：默认只装核心并提示如何补装；`--with-upload` / `-WithUpload` 才装 `bili2nb[upload]`。
+6. CI：`core-only` 作业在 Ubuntu 3.11 与 Windows 3.12 上 `uv sync`（不带 extra），先断言三个上传相关模块不可导入，再跑核心测试与 `ci_smoke.py --core-only`；完整测试、Chromium 启动、`negative-control` 使用 `--extra upload`；`tool install` 与 README 安装块同时覆盖核心与 `[upload]` 两种。
+
+同一轮修复的缺陷（PR #2 合并前）：单 P 任务只传了音频就被 `verify` 判成功（现在要求「音频 + PDF」，缺 PDF → 22）；`artifacts` 累计产物与所选分 P 不一致（新增 `--part`，URL 的 `?p=` 同样生效）；`clean --yes` 与转换并发时可能删掉正在使用的目录（改为逐视频取锁并在持锁后复查）；`av` / `BV` 两种写法使用不同的锁（统一规范到 BV）；`setup --json` 在缺参数时仍可能交互；AGENT_GUIDE 的 `run` 自动上传示例缺 `--upload`。
+
+BLOCKED / 未验证：① 真实 NotebookLM 上的创建/上传/`verify`（本轮未登录 Google、未做任何云端写入）；② `install.ps1` 与 PowerShell 测试在本机无 `pwsh`，只由 CI 的 Windows 作业覆盖，本机**未执行**；③ Windows 文件锁与 Ctrl-Break 只在 CI 的 Windows 作业上间接覆盖，没有真实 Windows 机器上的人工验证；④ 真实 Linux VPS。
+
+一票否决：把 mock / 假适配器的结果说成真实 NotebookLM 验收；为了让 CI 变绿而跳过或放宽失败的测试；默认安装重新引入 notebooklm-py / Playwright。

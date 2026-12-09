@@ -17,10 +17,19 @@ EXIT_CODES = {
     "SDK_INCOMPATIBLE": 26,
     "UPLOAD_PLAN_INFEASIBLE": 27,
     "PARTS_CHANGED": 28,
+    "BUSY": 29,
+    "NO_ARTIFACTS": 31,
+    "UPLOAD_COMPONENT_MISSING": 32,
     "INTERRUPTED": 130,
     "JOB_NOT_FOUND": 30,
     "INTERNAL": 1,
 }
+
+
+# Errors where running the SAME command again later can succeed without any human action (Agents may loop on
+# these with a backoff). Everything else needs a change first (login, a different URL/--part, a tool, disk).
+RETRYABLE_BY_AGENT = {"RATE_LIMITED", "NETWORK_ERROR", "UPLOAD_FAILED", "SOURCE_NOT_READY", "NOTEBOOK_CREATE_FAILED",
+             "BUSY", "INTERRUPTED"}
 
 
 class Bili2nbError(Exception):

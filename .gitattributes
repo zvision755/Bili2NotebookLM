@@ -1,0 +1,5 @@
+# Scripts that are executed, or piped to a shell, must keep LF line endings on every platform. The Windows runners
+# (and most Windows checkouts) use core.autocrlf=true, which would otherwise turn them into CRLF.
+*.sh text eol=lf
+*.command text eol=lf
+install.ps1 text eol=lf

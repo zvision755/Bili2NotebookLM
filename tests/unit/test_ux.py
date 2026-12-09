@@ -115,19 +115,19 @@ def fake(monkeypatch, iso):
     return FakeImporter
 
 
-def test_bare_bv_number_means_import(fake):
-    r = runner.invoke(cli.app, ["BV1VV4y1V7Pz", "--json"])
+def test_bare_bv_number_with_upload_runs_the_import(fake):
+    r = runner.invoke(cli.app, ["BV1VV4y1V7Pz", "--upload", "--json"])
     assert r.exit_code == 0, r.output
     assert fake.calls[0][0] == "https://www.bilibili.com/video/BV1VV4y1V7Pz"
 
 
-def test_bare_url_means_import(fake):
-    r = runner.invoke(cli.app, ["https://www.bilibili.com/video/BV1VV4y1V7Pz?p=2", "--json"])
+def test_bare_url_with_upload_runs_the_import(fake):
+    r = runner.invoke(cli.app, ["https://www.bilibili.com/video/BV1VV4y1V7Pz?p=2", "--upload", "--json"])
     assert r.exit_code == 0 and fake.calls[0][0].endswith("BV1VV4y1V7Pz?p=2")
 
 
 def test_options_before_url_work_like_ytdlp(fake):
-    r = runner.invoke(cli.app, ["--json", "--keep-files", "BV1VV4y1V7Pz"])
+    r = runner.invoke(cli.app, ["--json", "--upload", "--keep-files", "BV1VV4y1V7Pz"])
     assert r.exit_code == 0, r.output
     assert fake.calls[0][1]["keep_files"] is True
 
@@ -153,7 +153,7 @@ def test_invalid_bare_argument_reports_invalid_url(fake, monkeypatch):
     def boom():
         raise Bili2nbError("INVALID_URL", "bad")
     monkeypatch.setattr(cli, "_make_importer", boom)
-    r = runner.invoke(cli.app, ["not-a-video", "--json"])
+    r = runner.invoke(cli.app, ["not-a-video", "--upload", "--json"])
     assert r.exit_code == 10 and "INVALID_URL" in r.stdout
 
 

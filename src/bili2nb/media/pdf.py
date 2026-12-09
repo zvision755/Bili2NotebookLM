@@ -18,6 +18,7 @@ from reportlab.pdfgen import canvas
 
 from bili2nb.config import MAX_UPLOAD_BYTES
 from bili2nb.errors import Bili2nbError
+from bili2nb.i18n import t as tr
 from bili2nb.media.frames import Frame, hms
 
 # Chinese text MUST use an EMBEDDED font. A non-embedded CID font (ReportLab's built-in
@@ -41,7 +42,10 @@ def platform_font_candidates() -> list[tuple[str, int | None]]:
             (os.path.join(fonts, "simsun.ttc"), 0),
         ]
     return [
-        ("/usr/share/fonts/truetype/wqy/wqy-microhei.ttc", 0),
+        ("/usr/share/fonts/truetype/wqy/wqy-microhei.ttc", 0),  # Debian/Ubuntu fonts-wqy-microhei
+        ("/usr/share/fonts/wqy-microhei/wqy-microhei.ttc", 0),  # Fedora wqy-microhei-fonts
+        ("/usr/share/fonts/wenquanyi/wqy-microhei/wqy-microhei.ttc", 0),  # Arch wqy-microhei
+        ("/usr/share/fonts/truetype/wqy-microhei.ttc", 0),  # openSUSE wqy-microhei-fonts (assumed path)
         ("/usr/share/fonts/truetype/droid/DroidSansFallbackFull.ttf", None),
     ]
 
@@ -104,7 +108,7 @@ def build_pdf(
     created: datetime | None = None,
 ) -> Path:
     if not frames:
-        raise Bili2nbError("INTERNAL", "build_pdf 需要至少一张截图。")
+        raise Bili2nbError("INTERNAL", tr("build_pdf 需要至少一张截图。", "build_pdf needs at least one screenshot."))
     _font()
     created = created or datetime.now()
     tmp = out_path.with_suffix(".pdf.tmp")
@@ -116,7 +120,7 @@ def build_pdf(
     # ---- cover
     y = PAGE_H - 70
     c.bookmarkPage("cover")
-    c.addOutlineEntry("封面 / Cover", "cover", level=0)
+    c.addOutlineEntry(tr("封面 / Cover", "Cover"), "cover", level=0)
     c.setFont(FONT, 24)
     for line in simpleSplit(title, FONT, 24, PAGE_W - 2 * MARGIN - 20):
         c.drawString(MARGIN + 10, y, line)
@@ -124,23 +128,26 @@ def build_pdf(
     y -= 12
     c.setFont(FONT, 14)
     rows = [
-        f"作者: {uploader or '-'}",
-        f"原视频: {video_url}",
-        f"处理日期: {created:%Y-%m-%d %H:%M}",
-        f"视频时长: {hms(duration)}",
-        f"截图数量: {len(frames)}",
+        tr(f"作者: {uploader or '-'}", f"Author: {uploader or '-'}"),
+        tr(f"原视频: {video_url}", f"Source video: {video_url}"),
+        tr(f"处理日期: {created:%Y-%m-%d %H:%M}", f"Processed: {created:%Y-%m-%d %H:%M}"),
+        tr(f"视频时长: {hms(duration)}", f"Duration: {hms(duration)}"),
+        tr(f"截图数量: {len(frames)}", f"Screenshots: {len(frames)}"),
     ]
-    for r in rows:
+    for i, r in enumerate(rows):
         c.drawString(MARGIN + 10, y, r)
-        if r.startswith("原视频"):
+        if i == 1:  # the source-video row carries the link
             w = pdfmetrics.stringWidth(r, FONT, 14)
             c.linkURL(video_url, (MARGIN + 10, y - 3, MARGIN + 10 + w, y + 12), relative=0)
         y -= 24
     y -= 10
     c.setFont(FONT, 11)
     for line in simpleSplit(
-        "说明: 每页为视频中的一张代表性画面，页首时间戳可点击跳转到 B 站对应时间。"
-        "截图时间与音频转录内容不保证自动精确对齐。",
+        tr("说明: 每页为视频中的一张代表性画面，页首时间戳可点击跳转到 B 站对应时间。"
+           "截图时间与音频转录内容不保证自动精确对齐。",
+           "Note: each page is one representative frame of the video; the timestamp at the top of the page "
+           "links to that moment on Bilibili. Screenshot times are not guaranteed to line up exactly with "
+           "the audio transcript."),
         FONT, 11, PAGE_W - 2 * MARGIN - 20,
     ):
         c.drawString(MARGIN + 10, y, line)
@@ -188,11 +195,11 @@ def validate_pdf(path: Path, expected_pages: int, video_url: str) -> int:
         pages = len(r.pages)
         cover_text = r.pages[0].extract_text() or ""
     except Exception as exc:
-        raise Bili2nbError("MEDIA_ERROR", "生成的 PDF 无法打开。", detail=type(exc).__name__) from exc
+        raise Bili2nbError("MEDIA_ERROR", tr("生成的 PDF 无法打开。", "The generated PDF cannot be opened."), detail=type(exc).__name__) from exc
     if pages != expected_pages + 1 or pages < 2:
-        raise Bili2nbError("MEDIA_ERROR", f"PDF 页数 {pages} 与预期 {expected_pages + 1} 不符。")
+        raise Bili2nbError("MEDIA_ERROR", tr(f"PDF 页数 {pages} 与预期 {expected_pages + 1} 不符。", f"The PDF has {pages} pages; expected {expected_pages + 1}."))
     if size <= 0 or size > MAX_UPLOAD_BYTES:
-        raise Bili2nbError("MEDIA_ERROR", f"PDF 大小 {size} 字节不合规（上限 200 MB）。")
+        raise Bili2nbError("MEDIA_ERROR", tr(f"PDF 大小 {size} 字节不合规（上限 200 MB）。", f"The PDF size of {size} bytes is not allowed (limit 200 MB)."))
     if video_url.split("?")[0].split("/")[-1] not in cover_text:
-        raise Bili2nbError("MEDIA_ERROR", "PDF 封面缺少可提取的原视频链接文本。")
+        raise Bili2nbError("MEDIA_ERROR", tr("PDF 封面缺少可提取的原视频链接文本。", "The PDF cover has no extractable source-video link text."))
     return pages

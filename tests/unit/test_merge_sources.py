@@ -163,7 +163,7 @@ def cli_env(env, monkeypatch):
 
 
 def test_cli_import_merge_sources_json_is_pure_and_shows_the_field(cli_env):
-    r = runner.invoke(cli.app, [URL, "--merge-sources", "--json", "--output", str(cli_env.tmp / "o")])
+    r = runner.invoke(cli.app, [URL, "--upload", "--merge-sources", "--json", "--output", str(cli_env.tmp / "o")])
     assert r.exit_code == 0, r.output
     obj = json.loads(r.stdout)
     assert obj["upload_plan"]["merge_requested"] is True and obj["source_count"] == 2
@@ -176,7 +176,7 @@ def test_cli_explicit_import_command_accepts_the_flag(cli_env):
 
 
 def test_cli_without_the_flag_is_unchanged(cli_env):
-    r = runner.invoke(cli.app, [URL, "--json", "--output", str(cli_env.tmp / "o")])
+    r = runner.invoke(cli.app, [URL, "--upload", "--json", "--output", str(cli_env.tmp / "o")])
     obj = json.loads(r.stdout)
     assert obj["upload_plan"]["merge_requested"] is False and obj["source_count"] == 6
 

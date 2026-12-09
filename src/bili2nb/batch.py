@@ -13,6 +13,7 @@ from bili2nb.bilibili import downloader as dl
 from bili2nb.bilibili.parser import parse_url
 from bili2nb.config import default_output_root
 from bili2nb.errors import Bili2nbError
+from bili2nb.i18n import t
 from bili2nb.retry import with_backoff
 from bili2nb.selection import resolve_part, selection_label
 
@@ -39,7 +40,8 @@ def verify_distinct_audio(parts: list[dict]) -> None:
         if digest in seen:
             raise Bili2nbError(
                 "MEDIA_ERROR",
-                f"P{seen[digest]} 与 P{r['part']} 的音频内容完全相同，下载结果不可信，已中止。",
+                t(f"P{seen[digest]} 与 P{r['part']} 的音频内容完全相同，下载结果不可信，已中止。",
+                  f"P{seen[digest]} and P{r['part']} have identical audio; the download cannot be trusted, stopped."),
                 extra={"duplicate_parts": [seen[digest], r["part"]]},
             )
         seen[digest] = r["part"]
@@ -89,16 +91,17 @@ def convert_parts(
     plan_fn: Callable[..., list[dl.VideoInfo]] | None = None,
     convert_fn: Callable[..., dict] | None = None,
     sleep: Callable[[float], None] = time.sleep,
-    backoff_base: float = 3.0,
+    backoff_base: float = 2.0,
 ) -> dict:
     """`part` is a part number or a `--part` spec (8 / 8-27 / 1,3,5 / 1-3,7); None = all parts."""
     ref, chosen, warnings = resolve_part(parse_url(url), part)  # validates BEFORE any network call
-    log(f"解析视频信息: {ref.url}")
+    log(t(f"解析视频信息: {ref.url}", f"Reading video info: {ref.url}"))
     run_plan = plan_fn or dl.plan_parts
     infos = run_plan(ref) if chosen is None else run_plan(ref, selection=chosen)
     total = infos[0].part_count if infos else 0
     selection = selection_label([i.part for i in infos], total) if infos else "all"
-    log(f"共 {total} 个分 P，本次处理：{'全部' if selection == 'all' else selection}（{len(infos)} 个）")
+    log(t(f"共 {total} 个分 P，本次处理：{'全部' if selection == 'all' else selection}（{len(infos)} 个）",
+          f"{total} part(s) in total; processing: {'all' if selection == 'all' else selection} ({len(infos)})"))
     out_root = (output_root or default_output_root()).expanduser()
     run = convert_fn or pipeline.convert
     meta_rows = [{"part": i.part, "cid": i.cid, "title": i.part_title or i.title, "duration": i.duration}

@@ -29,7 +29,8 @@
 ## 2. 交互与命令契约（以实测 SDK 支持能力为准，保持 CLI 兼容）
 
 可执行命令名：bili2nb。主模式：
-- bili2nb import URL            # 默认全自动：转换 + 新建 NotebookLM + 上传 + 等待可用
+- bili2nb URL                   # 2026-11-16 起的默认流程（用户确认的变更）：先本地转换（不检查登录）→ 终端里可选合并分 P（结果放 <BV号>-upload/merged）→ 终端里可选自动上传（默认不上传；只有选了上传才检查登录）；非终端 / --json 只转换，除非参数（--merge、--upload 等）明确要求
+- bili2nb import URL            # 明确要自动上传：先转换，再检查登录，然后转换 + 新建 NotebookLM + 上传 + 等待可用（不再询问合并或上传；多 P 时先警告手动上传更稳）
 - bili2nb convert URL           # 仅转换素材，不连接 Google；产出音频 + 可选 PDF
 - bili2nb auth login            # 第一次人工浏览器登录 / 保存本机 NotebookLM 会话
 - bili2nb auth check            # 校验当前认证是否真的可调用 NotebookLM
@@ -52,7 +53,7 @@
 
 首次使用没有有效认证时：
 - convert 不受影响。
-- import 应尽早给出 AUTH_REQUIRED + 明确的 auth login 操作指示；交互模式可以询问是否引导登录，非交互 / --json 模式绝不能弹出不可预期的交互。
+- import 在本地转换完成之后、任何云端写入之前给出 AUTH_REQUIRED + 明确的 auth login 操作指示（2026-11-16 起：转换不依赖登录，所以登录检查挪到转换之后；此前是下载之前）；默认流程不选上传时根本不检查登录；交互模式可以询问是否引导登录，非交互 / --json 模式绝不能弹出不可预期的交互。
 - 不要求每次手动复制 Cookie；使用 SDK 的受支持的浏览器登录和持久会话方式。Cookie、CSRF token、Master Token 视为高敏感凭证。
 
 成功输出应明确包含 job_id、video_id、video_title、notebook_id、notebook_url、source_ids、audio_path/pdf_path（存在才返回）、status、duration_sec、warnings。
@@ -174,7 +175,7 @@ P1 — 转换模块：
 
 P2 — 两种 CLI 模式：
 1. convert URL 可无需 Google 登录成功输出本地文件。
-2. import URL 在授权会话下生成新的可访问 NotebookLM 笔记本并上传音频+PDF。
+2. import URL（或默认流程里选择自动上传）在授权会话下生成新的可访问 NotebookLM 笔记本并上传音频+PDF。
 3. 缺失 Cookie、过期 Cookie、上传中断、某来源失败能恢复，不产生重复笔记本或来源。
 4. --json 输出格式一致，退出码准确，stdout 不混入进度条或登录秘密。
 5. 使用该视频的实际内容在 NotebookLM 提问确认音频转录可用、至少一张 PDF 画面被引用/理解；记录局限，不声称自动时间轴对齐。
@@ -214,12 +215,29 @@ P2 — 两种 CLI 模式：
 - 不需要 GUI、Bot 插件、Obsidian 笔记导出或持续后台任务。
 
 ### V1 最终验收一句话
-在已完成一次本机 NotebookLM 授权的前提下，输入任一已验证可访问的 B站单视频 URL，执行 bili2nb import URL，CLI 自动生成音频与有意义的视觉 PDF、创建 NotebookLM 笔记本、上传两个来源并等待处理状态可用，打印可访问的笔记本 URL；用户在 NotebookLM 网页版中能打开该笔记本并对两个来源正常问答。
+（2026-11-16 用户确认的变更：不带子命令的 `bili2nb URL` 不再等同于 import，而是"先转换、合并和上传都可选"；以下验收句描述的是显式 `import` 路径。）在已完成一次本机 NotebookLM 授权的前提下，输入任一已验证可访问的 B站单视频 URL，执行 bili2nb import URL，CLI 自动生成音频与有意义的视觉 PDF、创建 NotebookLM 笔记本、上传两个来源并等待处理状态可用，打印可访问的笔记本 URL；用户在 NotebookLM 网页版中能打开该笔记本并对两个来源正常问答。
 
 ## V1.2 增补：跨平台登录与多 P 批量导入
 
-- **登录**：三个系统默认都用 Playwright 管理的 Chromium（首次登录下载约 170 MB，只下载一次，不改动用户已有浏览器）；`--browser chrome|msedge` 为高级选项；不支持 `--browser-cookies`（理由见 V1.2_DESIGN.md §2.3）。
+- **登录**：默认使用自动检测到的系统浏览器（macOS/Linux：Chrome → Edge；Windows：Edge → Chrome），不下载浏览器内核，不改动用户日常浏览器；`--browser chromium`（约 170 MB）仅显式指定或检测不到系统浏览器且用户明确同意时使用；登录不完整时不覆盖原有登录状态；不支持 `--browser-cookies`（评估见 LOGIN_EVALUATION.md）。
 - **多 P**：没指定 P 时处理全部分 P；每个分 P 独立生成音频与 PDF；全部分 P 共用同一个笔记本；先完成本地转换与上传计划，再创建笔记本。
 - **来源额度**：读取账号实际的单笔记本来源上限；放得下则逐 P 上传，放不下则把连续分 P 合并成尽量少的来源（单文件 ≤ 190 MB），仍放不下则在创建笔记本前失败（退出码 27），绝不自动拆成多个笔记本。
 - **任务**：一个任务 = 一个视频的一次导入（可含多个分 P）；断点续传不重复建笔记本、不重传已成功的来源；旧版本任务继续有效。
 - 详细设计与取舍：[V1.2_DESIGN.md](V1.2_DESIGN.md)。
+
+## V1.3 增补：Agent-Ready（2026-12-09）
+
+- 定位：本工具是供 Agent 调用的纯 CLI；转换（无需登录）是主职责，自动上传是可选能力，二者不强耦合。
+- **并发**：同一视频同一时间只允许一个写命令，另一个得到退出码 29（可重试），`--wait` 可排队；锁由 OS 管理，进程死亡自动释放。
+- **中断**：SIGTERM/SIGHUP 等同 Ctrl-C（保存断点，130，`retry` 续传）。
+- **机器可读失败**：`--json` 失败含 `error_code`、`exit_code`、`retryable`。
+- **手动上传兜底**：`artifacts` 离线只读返回已转换文件的绝对路径（无产物 → 31），Agent 可用浏览器上传而无需重新转换；`verify` 只读核对云端来源（22/23）。
+- 非目标：MCP、GUI、Web、内置浏览器自动化、VPS 部署。详见 [AGENT_GUIDE.md](AGENT_GUIDE.md)。
+
+## V1.4 增补：核心优先，自动上传改为可选组件（2026-12-09，用户确认的定位调整）
+
+- **默认安装只含核心**：媒体转换（yt-dlp、ffmpeg、OpenCV、scenedetect、reportlab/pillow/pypdf）、合并、产物管理（`artifacts` / `status` / `jobs` / `clean`）。**不安装 notebooklm-py 和 Playwright，不登录 Google，也能完整使用核心功能。**
+- **自动上传是可选组件**：`pyproject.toml` 的 `[project.optional-dependencies] upload = ["notebooklm-py[browser,impersonate]==0.8.6"]`；安装 `uv tool install ".[upload]" --overrides overrides.txt`，一键脚本加 `--with-upload` / `-WithUpload`。现有的自动上传能力（建本、上传、幂等重试、云端核对、`verify`）**保留不变**，但**不再是核心验收目标**：核心验收只看转换、合并、产物与 Agent 契约；上传相关的测试是 mock 测试，不能当作真实 NotebookLM 验收。
+- **没装上传组件时的行为**：`import`、`run --upload`（以及交互里选了上传）先完成转换，再以新的退出码 **32** `UPLOAD_COMPONENT_MISSING` 退出（`retryable=false`，附安装命令与 `upload_dir`）；`auth login/check`、`verify`、`retry` 同样是 32；`doctor` 不再检查 SDK/登录，只多一项 `upload-components`（ok，提示怎么装）；`setup` 不再问 Google 登录；`setup --json` 任何情况下都不等待输入。
+- 实现约束：SDK 与 Playwright 只在真正需要时才导入（`upload_support.py` 用 `importlib.util.find_spec` 探测），模块顶层不得导入它们（有 AST 测试守住）。
+- 非目标不变：不做 MCP、GUI、Web、内置浏览器自动化。

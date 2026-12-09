@@ -1,7 +1,7 @@
 [project]
 name = "bili2nb"
 version = "0.1.0"
-description = "Bilibili video -> NotebookLM notebook (audio + keyframe PDF), local macOS CLI"
+description = "Bilibili video -> uploadable audio + keyframe PDF (convert, merge, artifacts); optional automatic NotebookLM upload"
 readme = "README.md"
 requires-python = ">=3.11"
 license = { text = "MIT" }
@@ -9,13 +9,17 @@ authors = [{ name = "Ziwei Zhao" }]
 dependencies = [
   "typer>=0.12,<1",
   "yt-dlp>=2026.1.1",
-  "notebooklm-py[browser,impersonate]==0.8.6",
   "opencv-python-headless>=4.9",
   "scenedetect>=0.6.4",
   "pillow>=10",
   "reportlab>=4,<5",
   "pypdf>=4",
 ]
+
+[project.optional-dependencies]
+# OPTIONAL automatic upload to NotebookLM (unofficial SDK + Playwright for the one-time Google login).
+# The default install converts, merges and lists artifacts without any of it.
+upload = ["notebooklm-py[browser,impersonate]==0.8.6"]
 
 [project.scripts]
 bili2nb = "bili2nb.cli:app"
@@ -25,6 +29,12 @@ bili2notebooklm = "bili2nb.cli:app"
 # scenedetect hard-requires opencv-python, which collides with opencv-python-headless
 # (same cv2/ directory). Drop the GUI build: the marker below never matches.
 override-dependencies = ["opencv-python; sys_platform == 'never'"]
+# The override above means opencv-python is never installed, but the resolver still asks for its metadata, which
+# means BUILDING its sdist (it currently fails: scikit-build). State the metadata statically instead.
+[[tool.uv.dependency-metadata]]
+name = "opencv-python"
+version = "5.0.0.93"
+requires-dist = []
 
 [dependency-groups]
 dev = ["pytest>=8", "ruff>=0.6"]
@@ -35,12 +45,15 @@ build-backend = "hatchling.build"
 
 [tool.hatch.build.targets.wheel]
 packages = ["src/bili2nb"]
+# Written into the release zip by scripts/make_release.sh and git-ignored, so hatch would skip it.
+artifacts = ["src/bili2nb/_build_info.json"]
 
 [tool.pytest.ini_options]
 testpaths = ["tests"]
 markers = [
   "live: real network / NotebookLM tests, opt-in via --live",
   "real_chunked: exercise the real chunked-upload install path (no fake bypass)",
+  "real_convert_phase: run the real local convert phase of import / the default flow (with fake downloader)",
 ]
 
 [tool.ruff]

@@ -25,6 +25,8 @@ MUST_IGNORE = [
     "audio.m4a", "a.mp3", "a.opus", "a.aac", "a.ogg", "a.flac", "a.wav", "a.m4b",
     "a.mp4", "a.mkv", "a.webm", "a.flv", "a.mov", "a.avi", "a.ts", "a.m4v",
     "keyframes.pdf", "frame_0001.jpg", "frames/frame_0001.png",
+    # release build stamp (generated, never committed)
+    "src/bili2nb/_build_info.json",
     # tooling noise
     ".venv/x", "__pycache__/a.pyc", ".pytest_cache/x", ".ruff_cache/x", ".DS_Store",
     "dist/a", "build/a", "x.egg-info/PKG-INFO",
@@ -34,6 +36,9 @@ MUST_TRACK = [  # things that must NOT be swallowed by an over-broad pattern
     "README.md", "LICENSE", "SECURITY.md", "pyproject.toml", "uv.lock", "overrides.txt",
     "src/bili2nb/cli.py", "src/bili2nb/jobs/db.py", "tests/unit/test_ux.py",
     ".github/workflows/ci.yml", "docs/TEST_REPORT.md", "scripts/probe_curl_post_retry.py",
+    "install.sh", "install.ps1", "scripts/serve_installer_test.sh", "docs/INSTALLER.md",
+    "docs/INSTALLER_TEST_WINDOWS.md", "docs/INSTALLER_TEST_MACOS.md",
+    "tests/unit/test_installers.py", "src/bili2nb/buildinfo.py", "scripts/make_release.sh",
 ]
 
 

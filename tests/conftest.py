@@ -35,6 +35,14 @@ def no_network(request, monkeypatch):
     monkeypatch.setattr(socket.socket, "connect", guarded)
 
 
+@pytest.fixture(autouse=True)
+def no_read_retry_sleep(monkeypatch):
+    """Adapter read retries must not really sleep in unit tests."""
+    from bili2nb.notebook import adapter
+
+    monkeypatch.setattr(adapter, "READ_DELAY_SCALE", 0.0)
+
+
 import re as _re
 
 _ANSI = _re.compile(r"\x1b\[[0-9;]*[A-Za-z]")
@@ -43,3 +51,27 @@ _ANSI = _re.compile(r"\x1b\[[0-9;]*[A-Za-z]")
 def plain(text: str) -> str:
     """Strip ANSI colour codes (Typer forces colour on GitHub Actions) before asserting on help."""
     return _ANSI.sub("", text)
+
+
+@pytest.fixture(autouse=True)
+def _default_language_zh(monkeypatch):
+    """The suite's assertions are written against the Chinese text; English runs opt in explicitly
+    (monkeypatch.setenv("BILI2NB_LANG", "en") or the `lang_en` fixture)."""
+    monkeypatch.setenv("BILI2NB_LANG", "zh")
+
+
+@pytest.fixture
+def lang_en(monkeypatch):
+    monkeypatch.setenv("BILI2NB_LANG", "en")
+
+
+@pytest.fixture(autouse=True)
+def _isolated_tools_dir(monkeypatch, tmp_path_factory):
+    """Never pick up (or depend on) the developer's real private ffmpeg directory."""
+    monkeypatch.setenv("BILI2NB_TOOLS_DIR", str(tmp_path_factory.mktemp("no-private-tools") / "tools"))
+
+
+@pytest.fixture(autouse=True)
+def _no_retry_jitter(monkeypatch):
+    """Backoff delays are asserted exactly: no random jitter in unit tests."""
+    monkeypatch.setattr("bili2nb.retry.default_jitter", lambda: 0.0)

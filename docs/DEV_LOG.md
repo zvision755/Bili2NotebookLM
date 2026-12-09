@@ -39,7 +39,7 @@
 - 发现并修复：视频短于 15 秒时定时取帧得到 0 帧；B 站对不存在的视频/分 P 报错不清晰（改为先用公开接口预检）；分 P 标题重复与 CID 缺失。
 
 ### Gate 3：`import` 与重复建本
-- 任务库（SQLite）按阶段打检查点：`created → converted → notebook_created → uploaded → ready → done`；幂等键为（视频 BV+CID、账号、模式）；对限流/网络错误做有上限的指数退避（最多 5 次）。
+- 任务库（SQLite）按阶段打检查点：`created → converted → notebook_created → uploaded → ready → done`；幂等键为（视频 BV+CID、账号、模式）；对限流/网络错误做有上限的指数退避（V1.2 起最多 8 次，见 retry.py）。
 - 真实导入暴露**重复建本**：SDK 的自动重试重发了非幂等的"创建笔记本"。修复：创建时关闭 SDK 内部重试，并在连接中断后先核对再决定（先写失败测试再修）。
 - 修复后一度仍偶发重复建本，后在 Gate 4 找到更底层原因（见下）。
 
@@ -113,3 +113,46 @@
 - 修复（TDD）：收尾核对后新增 `sweep_stuck_stubs`，仅删除"卡住 + 不在任务记录里 + 标题等于本任务上传过的文件名"的来源。离线测试 642 项全绿。真实笔记本里已存在的空壳经用户同意后已删除，云端读回 50 个来源全部 READY。
 - 用户网页验证：11 题均通过、质量可接受（概括反馈，未逐题记录引用来源）；确认 50 个来源、音频与 PDF 成对且边界对齐。V-4 = PASS。
 - 未做（仅建议）：并行上传、上传续传跨重试、大视频确认提示。
+
+## 一键安装脚本（2026-11-12，本地分支 `feat/installers`，未推送）
+- 新增 `install.sh`（macOS/Linux，x86_64/arm64）与 `install.ps1`（Windows），详见 [INSTALLER.md](INSTALLER.md)：识别平台 → 缺则装 uv（官方安装器）→ 缺则装 ffmpeg/字体（先确认）→ `uv tool install` → PATH → `bili2nb doctor`。支持 `--yes`、`--dry-run`、`--no-system-packages`、`--ref`、`--source`、`--python`、`--uninstall`；退出码区分不支持平台(10)/缺权限(11)/网络(12)/安装失败(13)/doctor 失败(14)。
+- 可行性核对：`uv pip compile --python-platform … --only-binary :all:`，5 个平台 × py3.11–3.13 可解析；Windows arm64 因 `opencv-python-headless` 无 win_arm64 wheel 不可解析，脚本默认拒绝，另给实验性 `-AllowX64Emulation`（未验证）。
+- `overrides.txt` 仍然需要（实测不带它会同时装上 `opencv-python` 与 `-headless`）；脚本内置同一行，测试保证一致。
+- 顺带：Linux PDF 中文字体候选路径新增 Fedora/Arch/openSUSE 的 `wqy-microhei.ttc`（`pdf.py`），让非 Debian 发行版装字体后 `doctor` 的 pdf-font 检查能通过。
+- 测试：`tests/unit/test_installers.py`（PATH 垫片沙盒，离线）；macOS arm64 隔离沙盒真实安装/重跑/卸载通过；Rosetta 不可用，x86_64 未验证；本机无 `shellcheck`/`pwsh`，对应检查跳过。
+- 范围调整（监工转述用户要求）：**不要 CI**，已删除 `installers.yml`；改为"保守 + 本地测试包"：计划整份需确认（无终端必须 `--yes`），失败时列出已改动项与回滚办法；新增默认关闭、只允许私有地址的 `--insecure-source` / `-InsecureSource`；新增 `scripts/serve_installer_test.sh`（`git archive` HEAD + 局域网 http 服务）与 `docs/INSTALLER_TEST_WINDOWS.md` / `INSTALLER_TEST_MACOS.md`；`install.ps1` 针对 PowerShell 5.1/7、winget 缺失、ffmpeg 装完后 PATH、UTF-8 输出做了加固（均未真实运行）。Linux 只写不测。
+
+## V1.2.6：登录改用系统浏览器 + 失败不覆盖旧登录（2026-11-12，本地分支 `fix/login-system-browser`，未推送）
+- 起因：用户真实首次登录：Playwright Chromium 下载失败，改用 Chrome 后窗口"闪退"，SDK 仍保存了缺 `__Secure-1PSIDTS` 的 Cookie，**覆盖了原先可用的 `storage_state.json`**，预检 `AUTH_REQUIRED`。用户明确反对"下载浏览器内核"。
+- 决策（覆盖 V1.2 设计里"默认 Chromium"）：默认登录浏览器 = 自动检测到的系统浏览器（macOS/Linux：chrome → msedge；Windows：msedge → chrome；本地路径检测，与 Playwright channel 解析的位置一致，不联网）。检测不到时：交互终端提示安装或明确同意后才下载 Chromium（默认回答 N），非交互直接报错；`--browser chromium` 仍可显式使用（保留 30 分钟超时与失败分类）。`doctor` 的 `login-browser` 改为报告检测结果（仅没有系统浏览器时 WARN）。
+- 保护旧登录：`run_login` 登录前备份 `storage_state.json`，之后校验 SDK 的必需 Cookie（`SID`、`__Secure-1PSIDTS`，名称+非空）；不齐全 / 退出码非 0 / Ctrl-C → 恢复备份（首次登录则删除不完整文件），提示"原有登录状态保持不变"。崩溃遗留的备份下次启动时自动恢复。不打印、不记录 Cookie 值。
+- 闪退根因（源码推断，未实测）与"复用默认浏览器"评估见 [LOGIN_EVALUATION.md](LOGIN_EVALUATION.md)：SDK 在见到 `SID` 的瞬间抓取并**自己关闭窗口**，此时 `__Secure-1PSIDTS` 常还没下发，且它设计上仍会写盘。
+- 测试：重写 `tests/unit/test_login.py`（27 项，全部离线）。未做：真实登录验证；Windows/Linux 检测路径的真机验证。
+
+## V1.2.8：每次登录用全新的隔离 profile（2026-11-12，本地分支 `fix/login-system-browser`，未推送）
+- 起因（真机验证，用户确认）：V1.2.7 的"候选 + 联网补全 3 次 + 同 profile 再捕获"在真机上**全部无效**——有次级绑定时也补不出 `__Secure-1PSIDTS`，再捕获仍是同样的 cookie 名。用户把旧 `browser_profile` 改名挪开、让 SDK 用全新空 profile 登录后，**一次成功**，无 PSIDTS 警告，识别出账号。
+- 更正：V1.2.7 记录的"真机只有 5 个 cookie、缺次级绑定"是误读——日志里的 `Found cookies` 列表被 `...` 截断；用户第一次失败写下的文件有 **26 个 cookie，含 `OSID`、`SAPISID`、`LSID`**，只缺 `__Secure-1PSIDTS`。
+- 根因（见 [LOGIN_EVALUATION.md](LOGIN_EVALUATION.md) §2）：旧持久化 profile 里已有上次的 Google 会话，SDK 一看到 `SID` 就抓取并关窗，Google 尚未补发 PSIDTS；全新 profile 迫使用户走完整登录，Google 补发全套。
+- 实现：`ProfileSwap`——登录前把 `browser_profile` 改名为 `browser_profile.bili2nb-old`（不删），成功校验后删除；失败/关窗/Ctrl-C 恢复旧目录并沿用 `StorageGuard` 恢复 `storage_state.json`；崩溃遗留的 `.bili2nb-old`：当前 profile 不存在或磁盘上无完整登录则恢复，否则删除。只动这两个名字，必须是真实目录（非符号链接）且解析后直接位于 profile 目录内；用户手改的 `browser_profile.old` 等绝不触碰。**删除**了无效的补全与再捕获逻辑（保留 PSIDTS 校验与 `StorageGuard`）。
+- 测试：`test_login.py` 41 项（新 profile 成功后删旧、失败/关窗/Ctrl-C 恢复、崩溃遗留三种情形、不碰非我们命名的目录、符号链接与路径逃逸拒绝、输出无 cookie 值），全套离线。
+- 未真实验证：按此代码路径的完整登录（真机验证的是手动改名后的登录）；Windows/Linux。
+
+## Agent-Ready 收尾（2026-12-09，本地分支 `fix/login-system-browser`，基线 `6ac8e6a`，未推送）
+- 审查结论：转换、幂等、断点续传、错误码、`--json` 已具备；缺口是 ① 同一视频没有跨进程互斥（两个调度同时跑会互相写缓存/任务库）；② SIGTERM/SIGHUP 不走中断路径（`systemd stop`、SSH 断线直接死）；③ 失败 JSON 没有 `exit_code`/`retryable`，Agent 要自己查表；④ 上传慢/失败后没有"只读列出完整路径"的接口，Agent 要猜缓存目录；⑤ 没有只读的云端核对；⑥ 中断分支没带手动上传文件清单。
+- 新增（只做必要的，不碰既有流程）：
+  - `locking.py`：每个视频一把 OS 文件锁（flock / msvcrt），`--wait SECONDS` 排队；`convert`/`prepare`/`run`/`import`/`retry` 取锁，退出码 29 `BUSY`（可重试），JSON 含持有者 `pid/command`。`retry` 按任务的视频取锁。
+  - `cli.py`：SIGTERM/SIGHUP/SIGBREAK 映射为 `KeyboardInterrupt`（命令结束后恢复处理器），复用既有 INTERRUPTED(130)；失败 JSON 增加 `exit_code`、`retryable`（`errors.RETRYABLE_BY_AGENT`）；新命令 `artifacts`（离线只读，退出码 31 `NO_ARTIFACTS`）与 `verify`（只读一次来源列表，22/23/21/30）。
+  - `importer.py`：中断/失败附加 `upload_files`（逐 P 文件的绝对路径）。
+  - 文档：`docs/AGENT_GUIDE.md`；README 中英的退出码表与"给 Agent 使用"。
+- 取舍（未做）：不加 `--notebook` 形式的核对（无任务记录时无法判断期望来源，易误报）；不内置浏览器自动化；不做 MCP/GUI/Web；不做 VPS 部署；不处理 `SIGKILL` 后工作目录残留（锁自动释放，半成品下次运行按既有逻辑重做）。
+- 测试：新增 `tests/unit/test_agent_ready.py`（32 项）；改 `test_audio_pipeline` 里一处失败 JSON 的期望（新增两个字段）；`conftest` 增加隔离锁目录的 autouse 夹具。
+- 真实 CLI 进程验证（macOS）：空目录 `artifacts` → 31；另一进程持锁时 `convert` → 29，`--wait 1` 超时 → 29。
+- 未验证：真实 NotebookLM 上的 `verify`、Windows 锁、真实 Linux VPS、`SIGKILL` 残留、Browser Skill 上传整条流程。
+
+## PR #2 合并前修复 + 自动上传改为可选组件（2026-12-09，分支 `fix/login-system-browser`，推送到 PR #2；**不合并 main**）
+- **先纠正我之前的一个错误判断**：我曾说仓库没有 CI；实际 `.github/workflows/ci.yml` 一直存在，PR #2 的第 30 次运行有 5 个 `test` 作业失败。已读取日志并逐项修复：帮助文本里混入 ANSI 转义（typer 在 CI 里强制彩色，`conftest` 加了纯文本宽帮助夹具）、`install.sh` 里 dash 对特殊内建 `:` 重定向失败会直接退出、shellcheck 与反引号、PDF 字体测试依赖宿主机字体、PowerShell 内核检查在 Linux 上误跑、Windows 无 `SIGHUP`、cp1252 默认解码与 `None` 文本头。
+- 产品缺陷（均带回归测试）：`verify` 对单 P 只传了音频的任务误报成功 → 单 P 任务期望「音频 + PDF」；`artifacts` 累计产物与所选分 P 不一致 → 新增 `--part`（URL 里的 `?p=` 同样生效），`parts`/`upload_files`/`merged_files` 随选择变化；`clean --yes` 并发安全 → 逐视频取锁并在持锁后复查任务状态；`av`/`BV` 锁标识 → 统一成规范 BV（`canonical_video_id`）；`setup --json` 仍可能交互 → 永远不提问；`AGENT_GUIDE` 的 `run` 自动上传示例补 `--upload`。
+- **定位调整**：默认安装只含转换/合并/产物管理依赖；notebooklm-py（固定 0.8.6）与 Playwright 移到 `[upload]` extra；SDK 只在需要时懒导入（`upload_support.py`，AST 测试禁止顶层导入）；新增退出码 32 `UPLOAD_COMPONENT_MISSING`；`doctor` / `setup` 在没有上传组件时不检查/不问登录；安装脚本新增 `--with-upload` / `-WithUpload`；`uv.lock` 与许可证清单同步。
+- **CI**：`test` / `chromium-launch` / `negative-control` 用 `uv sync --extra upload`；新增 `core-only` 作业（Ubuntu 3.11、Windows 3.12：不带 extra、先断言上传模块不可导入、再跑核心测试与 `ci_smoke.py --core-only`）；`tool install` 与 README 安装块覆盖核心与 `[upload]`。
+- 取舍：保留所有现有上传能力与测试，只改"默认装不装"；没有新增无关功能；没有跳过、放宽任何已有测试（唯一的测试环境差异：本机私有目录 `local-workspace/`（git 排除）加入文档路径检查的 `SKIP_DIRS`，它从不进入 CI）。
+

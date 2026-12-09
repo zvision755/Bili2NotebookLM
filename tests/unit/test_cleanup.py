@@ -292,6 +292,36 @@ def test_clean_dry_run_lists_only_safe_candidates_and_deletes_nothing(cenv):
     assert old in text and done in text and latest not in text and "预览" in text
 
 
+def test_clean_dry_run_flag_is_the_same_preview_as_the_default(cenv):
+    old, d_old = add_job(cenv, "A", status=FAILED, superseded=True)
+    done, d_done = add_job(cenv, "D", status=COMPLETED)
+    default = invoke("--json")
+    flagged = invoke("--dry-run", "--json")
+    assert flagged.exit_code == 0, flagged.output
+    assert json.loads(flagged.stdout) == json.loads(default.stdout)
+    assert json.loads(flagged.stdout)["dry_run"] is True
+    assert invoke("--dry-run").output == invoke().output  # text mode too
+    assert d_old.is_dir() and d_done.is_dir()  # nothing was deleted
+    store = JobStore(cenv / "home" / "jobs.sqlite")
+    assert not store.get(old).files_cleaned and not store.get(done).files_cleaned
+
+
+@pytest.mark.parametrize("args", [("--dry-run", "--yes"), ("--yes", "--dry-run")])
+def test_clean_refuses_dry_run_together_with_yes_and_deletes_nothing(cenv, args):
+    old, d_old = add_job(cenv, "A", status=FAILED, superseded=True)
+    r = invoke(*args)
+    assert r.exit_code == 2  # a usage error, like any other bad option combination
+    assert "--dry-run" in r.output and "--yes" in r.output and "没有删除任何东西" in r.output
+    assert d_old.is_dir() and not JobStore(cenv / "home" / "jobs.sqlite").get(old).files_cleaned
+
+
+def test_clean_refusal_is_english_in_english_mode(cenv, monkeypatch):
+    monkeypatch.setenv("BILI2NB_LANG", "en")
+    add_job(cenv, "A", status=FAILED, superseded=True)
+    r = invoke("--dry-run", "--yes")
+    assert r.exit_code == 2 and "nothing was deleted" in r.output and "没有" not in r.output
+
+
 def test_clean_yes_deletes_candidates_and_marks_files_cleaned(cenv):
     old, d_old = add_job(cenv, "A", status=FAILED, superseded=True)
     latest, d_latest = add_job(cenv, "B", status=FAILED)
@@ -359,3 +389,54 @@ def test_finalize_sweeps_stuck_stubs_of_this_job_and_warns(env):
     assert job.status == COMPLETED
     assert seen["keep"] == set(job.sources.values()) and seen["names"]
     assert any("残留" in w for w in job.warnings)
+
+
+# ------------------------------------------------------------------ `clean --yes` takes the video lock (concurrency)
+def test_clean_yes_skips_a_video_another_process_is_working_on(cenv):
+    from bili2nb import locking
+
+    old, d_old = add_job(cenv, "A", status=FAILED, superseded=True)
+    other, d_other = add_job(cenv, "B", status=FAILED, superseded=True)
+    with locking.video_lock("BVA"):  # a convert / import of that video is running right now
+        r = invoke("--yes", "--json")
+    assert r.exit_code == 0, r.output
+    doc = json.loads(r.stdout)
+    by_id = {e["job_id"]: e for e in doc["jobs"]}
+    assert by_id[old]["skipped"] and "bili2nb" in by_id[old]["skipped"]
+    assert d_old.is_dir() and (d_old / "audio.m4a").is_file()  # NOT deleted
+    assert not d_other.exists() and by_id[other]["removed"]  # the idle video is still cleaned
+    store = JobStore(cenv / "home" / "jobs.sqlite")
+    assert not store.get(old).files_cleaned and store.get(other).files_cleaned
+    assert doc["total_bytes"] == 1000  # only what was really freed
+
+
+def test_clean_yes_rechecks_the_job_once_it_holds_the_lock(cenv, monkeypatch):
+    """A job that started running between the preview and the lock must keep its files."""
+    import contextlib
+
+    from bili2nb import locking
+
+    old, d_old = add_job(cenv, "A", status=FAILED, superseded=True)
+    store = JobStore(cenv / "home" / "jobs.sqlite")
+    real = locking.video_lock
+
+    @contextlib.contextmanager
+    def racing_lock(*a, **k):
+        with real(*a, **k):
+            store.update(old, status=RUNNING)  # the other process got there first
+            yield
+
+    monkeypatch.setattr(locking, "video_lock", racing_lock)
+    r = invoke("--yes", "--json")
+    assert r.exit_code == 0, r.output
+    entry = json.loads(r.stdout)["jobs"][0]
+    assert entry["skipped"] and d_old.is_dir() and not store.get(old).files_cleaned
+
+
+def test_clean_yes_on_an_idle_video_still_cleans_and_releases_the_lock(cenv):
+    from bili2nb import locking
+
+    _old, d_old = add_job(cenv, "A", status=FAILED, superseded=True)
+    assert json.loads(invoke("--yes", "--json").stdout)["total_bytes"] == 1000 and not d_old.exists()
+    with locking.video_lock("BVA"):  # released afterwards
+        pass
