@@ -5,9 +5,10 @@
 ## 1. 核心分工
 
 - **转换是主职责**：`bili2nb convert <URL|BV>` 把视频变成可直接上传的音频（`.m4a`）和关键帧 PDF，**不需要 Google 登录**。
-- **上传是可选能力**：`bili2nb <URL>` / `run` / `import` 在转换之后才碰 NotebookLM；转换产物不依赖上传是否成功。
-- **默认安装只含核心**（转换、合并、`artifacts` / `status` / `jobs` / `clean`）：不装 notebooklm-py 和 Playwright，不需要登录 Google。自动上传是可选组件：`uv tool install --force ".[upload]" --overrides overrides.txt`（一键安装脚本加 `--with-upload`）。没装时，选了上传（`import`、`run --upload`）的命令**先完成转换**，再以退出码 **32**（`UPLOAD_COMPONENT_MISSING`，`retryable=false`，JSON 里有 `install_hint` 和 `upload_dir` / `upload_files`）退出；`auth login` / `auth check` / `verify` / `retry` 同样是 32。Agent 看到 32 时：要么让用户装上传组件，要么直接走 §4 的 `artifacts` + 手动上传。
-- **自动上传慢或失败时**：不必重新转换，用 `artifacts` 拿到完整路径，改用浏览器（Browser Skill 操作真实 Chrome 里的 NotebookLM 网页）上传；上传后可用 `verify` 核对云端（见 §5）。
+- **默认 Agent 工作流**：`convert` → `artifacts --json` → 用 Browser Skill 在真实 Chrome 的 NotebookLM 页面上传 → 在网页核验所有来源 READY。全程只用默认安装的核心命令，不需要上传组件，也不需要让 CLI 登录 Google；步骤见 §6。
+- **自动上传是可选能力，不是默认路径**：`bili2nb <URL>` / `run --upload` / `import` 在转换之后才碰 NotebookLM；转换产物不依赖上传是否成功。
+- **默认安装只含核心**（转换、合并、`artifacts` / `status` / `jobs` / `clean`）：不装 notebooklm-py 和 Playwright，不需要登录 Google。自动上传是可选组件：`uv tool install --force ".[upload]" --overrides overrides.txt`（一键安装脚本加 `--with-upload`）。没装时，选了上传（`import`、`run --upload`）的命令**先完成转换**，再以退出码 **32**（`UPLOAD_COMPONENT_MISSING`，`retryable=false`，JSON 里有 `install_hint` 和 `upload_dir` / `upload_files`）退出；`auth login` / `auth check` / `verify` / `retry` 同样是 32。Agent 看到 32 时：要么让用户装上传组件，要么回到默认工作流（§6，不需要上传组件）。
+- **自动上传慢或失败时**：不必重新转换，回到默认工作流的第 2 步，用 `artifacts` 拿到完整路径，改用浏览器上传。
 
 ## 2. 非交互约定
 
@@ -47,29 +48,47 @@ bili2nb artifacts <URL|BV> [--output DIR] --json
 
 自动上传失败/被中断时，`import`/`run` 的失败 JSON 里已附带 `upload_dir`、`upload_files`、`manual_upload_hint`，无需再调 `artifacts`。
 
-## 5. `verify`：只读核对云端结果
+## 5. `verify`：只读核对云端结果（仅适用于内置 SDK 自动上传）
 
 ```bash
 bili2nb verify <job_id> --json
 ```
 
+**适用范围**：只用于由内置 SDK 上传创建的任务（`import`、`run --upload`、`retry`）。**浏览器手动上传不应依赖它作为必经验收步骤**：手动上传的来源不在任务记录里，`verify` 不知道该核对哪些文件；它还需要上传组件（没装 → 32）和有效的 Google 登录。浏览器上传以 NotebookLM 网页上的核验为准（§6 第 4 步）。
+
 读取一次笔记本的来源列表（**不写入任何东西**），与任务记录里的来源逐项比对。退出码：`0` 全部 READY；`22`（`UPLOAD_FAILED`）有来源缺失或 ERROR；`23`（`SOURCE_NOT_READY`）仍在处理；`30` 找不到任务；`21` 任务还没有笔记本。JSON 含 `expected_sources`、`ready_sources`、`missing`、`error`、`not_ready`、逐项 `sources[]`、`notebook_url`，以及任务没有记录的 `unrecorded[]`（例如用户手动补传的文件，**不算问题**，仅供参考）。
 
 **单 P 视频的完整性**：任务有关键帧 PDF 时，期望的来源是「音频 + PDF」两个；只有音频被登记（上传在 PDF 之前中断）就是**不完整**，`verify` 返回 22 并在 `missing` 里列出 `pdf`，不会误报成功。没有视觉产物（`visual` 不是 ok）的任务只期望音频。多 P 任务按任务冻结的上传计划逐项核对。
 
-- 手动（浏览器）上传的来源不在任务记录里，`verify` 看不到它们对应哪个文件；手动上传后以 NotebookLM 页面为准，`unrecorded` 里能看到新来源及其状态。
-- 需要有效的 Google 登录；`AUTH_REQUIRED`（20）时先 `bili2nb auth login`（由用户本人在浏览器完成）。
+- 自动上传的任务之后又手动补传了文件时，`unrecorded` 里能看到这些新来源及其状态，仅供参考；它们对应哪个文件以 NotebookLM 页面为准。
+- 需要有效的 Google 登录；`AUTH_REQUIRED`（20）时先 `bili2nb auth login`（由用户本人在浏览器完成）。任务不存在 → 30；没装上传组件 → 32。
 
 ## 6. 推荐的 Agent 流程
 
+### 默认工作流（不需要上传组件，不需要 Google 登录文件）
+
 ```
-bili2nb convert <URL> --json --output DIR          # 1. 只转换（无需登录）
-bili2nb run <URL> --json --output DIR --upload --wait 600   # 2. 可选：自动上传（非交互时必须写 --upload，否则只转换）；同一视频被占用时最多等 10 分钟
-   成功 → 结束，可用 verify 复核
+1. bili2nb convert <URL> --json --output DIR       # 只转换，成功后音频/PDF 落在输出目录
+2. bili2nb artifacts <URL> --output DIR --json     # 取得 upload_files[].path 的完整路径（离线、只读）
+3. 用 Browser Skill 在真实 Chrome 的 NotebookLM 页面上传 upload_files[].path（不重新转换）
+4. 在 NotebookLM 网页核验：所有来源均显示 READY，且数量与 upload_files 一致
+```
+
+- 第 4 步以网页为准。**不要把 `verify` 当作这条流程的必经验收步骤**：浏览器手动上传的来源不在任务记录里（见 §5）。
+- 同一视频被另一个进程占用（退出码 29）时，加 `--wait 600` 排队；`convert` 失败且 `retryable=true` 时，直接重跑同一条 `convert` 命令即可。
+
+### 可选：内置 SDK 自动上传
+
+仅在已安装上传组件（`[upload]` extra）并已完成一次 `bili2nb auth login` 时使用：
+
+```
+bili2nb run <URL> --json --output DIR --upload --wait 600   # 非交互时必须写 --upload，否则只转换
+   成功 → 结束；需要云端复核时用 bili2nb verify <job_id> --json（§5）
    失败 retryable=true → bili2nb retry <job_id> --json
-   上传慢/反复失败 → bili2nb artifacts <URL> --output DIR --json → 用 Browser Skill 在真实 Chrome 的
-                      NotebookLM 页面上传 upload_files[].path（不重新转换）
+   上传慢/反复失败 → 回到默认工作流的第 2 步（不重新转换）
 ```
+
+`verify` 与 `retry` 只用于这一路径创建的任务。
 
 ## 7. 无头 Linux VPS（香港等）注意
 
@@ -87,8 +106,8 @@ bili2nb run <URL> --json --output DIR --upload --wait 600   # 2. 可选：自动
 - 真实 CLI 进程：`artifacts` 空目录 → 31；另一进程持锁时 `convert` → 29，`--wait 1` 超时 → 29。
 
 未验证：
-- **真实 NotebookLM**：`verify` 针对真实笔记本的返回、手动上传后的核对均未实测（测试用假适配器）。
-- **Windows 文件锁**（`msvcrt.locking`）与 Windows 的 Ctrl-Break：代码路径存在，未在 Windows 实测。
+- **真实 NotebookLM**：`verify` 针对真实笔记本的返回未实测（测试用假适配器）；浏览器上传后在网页上核验 READY 的做法同样未实测。
+- **Windows**：文件锁（`msvcrt.locking`）、锁持有者可读、脚本换行等离线测试已在 CI 的 `windows-latest` 上通过；**真实 Windows 机器上的完整转换流程与 Ctrl-Break 未实测**。
 - **真实 Linux VPS**（含 flock 在网络文件系统上的行为：锁目录应在本地磁盘）。
 - `SIGKILL` 后工作目录里残留的半成品文件的清理。
 - 用 Browser Skill 在真实 Chrome 里上传的整条流程（本轮不做浏览器自动化）。
